@@ -5,51 +5,91 @@ rules_version = '2';
 // (o copiar y pegar en Firebase Console > Firestore Database > Reglas).
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function signedIn() {
+    function isSignedIn() {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'admin@utom.edu.mx' ||
+        (
+          exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
     function ownsTutor(tutorId) {
-      return signedIn()
+      return isSignedIn()
         && exists(/databases/$(database)/documents/tutors/$(tutorId))
         && get(/databases/$(database)/documents/tutors/$(tutorId)).data.profile_id == request.auth.uid;
     }
 
-    // Perfil de cada usuario (id = uid de Firebase Auth).
-    // Solo un administrador (desde la consola) puede cambiar el rol a 'tutor'.
+    // Perfiles de estudiantes y administradores (id = uid de Firebase Auth).
+    // Solo un administrador puede asignar los roles 'tutor' o 'admin'.
     match /profiles/{userId} {
-      allow read: if signedIn() && request.auth.uid == userId;
-      allow create: if signedIn() && request.auth.uid == userId
-        && request.resource.data.role == 'student';
-      allow update: if signedIn() && request.auth.uid == userId
-        && request.resource.data.role == resource.data.role;
-      allow delete: if false;
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || (
+        isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.get('role', 'student') == 'student'
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.get('role', 'student') == resource.data.get('role', 'student')
+      );
+      allow delete: if isAdmin();
     }
 
-    // Tutores aprobados. Se crean desde la consola: { profile_id, name, rating, image, description }.
+    // Solicitudes para ser tutor. Solo el admin puede aprobarlas o rechazarlas.
+    match /solicitudes_tutor/{solicitudId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        request.resource.data.estudiante_id == request.auth.uid &&
+        request.resource.data.get('estado', 'pendiente') == 'pendiente'
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.estudiante_id == request.auth.uid &&
+        request.resource.data.estado == resource.data.estado
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Catálogo universitario: carreras, materias y tutores.
+    // tutors: { profile_id, name, rating, image, description }.
+    match /careers/{careerId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     match /tutors/{tutorId} {
       allow read: if true;
-      allow write: if false;
+      allow write: if isAdmin();
     }
 
     // Bloques horarios: { tutor_id, day_of_week, start_time, end_time, slot }.
     match /tutor_availability/{slotId} {
       allow read: if true;
-      allow create: if ownsTutor(request.resource.data.tutor_id);
-      allow update, delete: if ownsTutor(resource.data.tutor_id);
+      allow create: if isAdmin() || ownsTutor(request.resource.data.tutor_id);
+      allow update, delete: if isAdmin() || ownsTutor(resource.data.tutor_id);
     }
 
     // Reservas: { student_id, tutor_id, scheduled_at, status, topic, meeting_url, location,
     //             duration_minutes, tutor: { name, image }, student: { name, career_id }, subject: { name } }.
     match /bookings/{bookingId} {
-      allow read: if signedIn()
-        && (resource.data.student_id == request.auth.uid || ownsTutor(resource.data.tutor_id));
-      allow create: if signedIn()
+      allow read: if isAdmin() || (isSignedIn()
+        && (resource.data.student_id == request.auth.uid || ownsTutor(resource.data.tutor_id)));
+      allow create: if isSignedIn()
         && request.resource.data.student_id == request.auth.uid
         && request.resource.data.status == 'pending';
       // El estudiante puede cancelar o reprogramar; el tutor acepta, rechaza o finaliza.
-      allow update: if signedIn() && (
+      allow update: if isAdmin() || (isSignedIn() && (
         (resource.data.student_id == request.auth.uid
           && request.resource.data.status in ['pending', 'confirmed', 'cancelled']
           && (request.resource.data.status == resource.data.status || request.resource.data.status == 'cancelled')
@@ -57,17 +97,8 @@ service cloud.firestore {
         || (ownsTutor(resource.data.tutor_id)
           && request.resource.data.status in ['confirmed', 'rejected', 'completed']
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
-      );
-      allow delete: if false;
-    }
-
-    // Postulaciones para ser tutor (FormularioSolicitudTutor.jsx).
-    match /solicitudes_tutor/{solicitudId} {
-      allow read: if signedIn() && resource.data.estudiante_id == request.auth.uid;
-      allow create: if signedIn()
-        && request.resource.data.estudiante_id == request.auth.uid
-        && request.resource.data.estado == 'pendiente';
-      allow update, delete: if false;
+      ));
+      allow delete: if isAdmin();
     }
   }
 }
