@@ -65,9 +65,11 @@ export function validatePassword(password) {
 
 function toSession(profile) {
   return {
+    id: profile.id,
     matricula: profile.matricula,
     name: profile.name,
     career: profile.career_id,
+    role: profile.role || 'student',
   };
 }
 
@@ -78,7 +80,7 @@ async function fetchProfile(userId) {
   if (!docSnap.exists()) {
     throw new Error('No se pudo cargar el perfil del usuario.');
   }
-  return docSnap.data();
+  return { id: docSnap.id, ...docSnap.data() };
 }
 
 export async function registerUser({ name, matricula, career, email, password }) {
@@ -110,12 +112,13 @@ export async function registerUser({ name, matricula, career, email, password })
       name: name.trim(),
       career_id: career,
       email: email.trim(),
+      role: 'student',
     };
 
     // 2. Guardar el perfil adicional seguro en Cloud Firestore usando el UID del usuario
     await setDoc(doc(db, 'profiles', user.uid), profileData);
 
-    return toSession(profileData);
+    return toSession({ id: user.uid, ...profileData });
   } catch (error) {
     if (error.code === 'auth/email-already-in-use') {
       throw new Error('Ya existe una cuenta registrada con ese correo.');

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Search, Bell, Monitor, Utensils, Dna, TrendingUp, GraduationCap, CheckCircle2, BookOpen, Star, ArrowLeft, CalendarDays, Clock, User, LogOut } from 'lucide-react';
 import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
+import StudentDashboard from './components/StudentDashboard';
+import TutorDashboard from './components/TutorDashboard';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 
 function App() {
@@ -12,6 +14,7 @@ function App() {
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [selectedTutor, setSelectedTutor] = useState(null);
   const [showTutorForm, setShowTutorForm] = useState(false);
+  const [showDashboard, setShowDashboard] = useState(false);
 
   const careers = [
     { id: 'it', name: 'Tecnologías de la Información', icon: Monitor },
@@ -51,6 +54,7 @@ function App() {
     setSelectedSubject(null);
     setSelectedTutor(null);
     setShowTutorForm(false);
+    setShowDashboard(false);
   };
 
   const userInitials = session.name
@@ -236,12 +240,29 @@ function App() {
         </div>
         
         <div className="flex items-center gap-6">
-          <button
-            onClick={() => setShowTutorForm(true)}
-            className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
-          >
-            <BookOpen className="w-4 h-4" /> Ser tutor
-          </button>
+          {session.role === 'tutor' ? (
+            <button
+              onClick={() => setShowDashboard(true)}
+              className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
+            >
+              <GraduationCap className="w-4 h-4" /> Panel de Tutor
+            </button>
+          ) : (
+            <>
+              <button
+                onClick={() => setShowDashboard(true)}
+                className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
+              >
+                <CalendarDays className="w-4 h-4" /> Mis tutorías
+              </button>
+              <button
+                onClick={() => setShowTutorForm(true)}
+                className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
+              >
+                <BookOpen className="w-4 h-4" /> Ser tutor
+              </button>
+            </>
+          )}
           <button className="relative text-slate-400 hover:text-white transition-colors">
             <Bell className="w-5 h-5" />
             <span className="absolute -top-1 -right-1 bg-orange-500 w-2.5 h-2.5 rounded-full border-2 border-[#0F172A]"></span>
@@ -267,7 +288,13 @@ function App() {
 
       <main className="max-w-6xl mx-auto px-6 py-12">
 
-        {showTutorForm ? (
+        {(showDashboard || session.role === 'tutor') ? (
+          session.role === 'tutor' ? (
+            <TutorDashboard session={session} />
+          ) : (
+            <StudentDashboard session={session} onBack={() => setShowDashboard(false)} />
+          )
+        ) : showTutorForm ? (
           <FormularioSolicitudTutor onBack={() => setShowTutorForm(false)} />
         ) : (
         <>

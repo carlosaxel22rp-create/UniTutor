@@ -1,0 +1,73 @@
+rules_version = '2';
+
+// Reglas de seguridad de Cloud Firestore para UniTutor.
+// Publicar con: npx firebase-tools deploy --only firestore:rules
+// (o copiar y pegar en Firebase Console > Firestore Database > Reglas).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownsTutor(tutorId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/tutors/$(tutorId))
+        && get(/databases/$(database)/documents/tutors/$(tutorId)).data.profile_id == request.auth.uid;
+    }
+
+    // Perfil de cada usuario (id = uid de Firebase Auth).
+    // Solo un administrador (desde la consola) puede cambiar el rol a 'tutor'.
+    match /profiles/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.role == 'student';
+      allow update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Tutores aprobados. Se crean desde la consola: { profile_id, name, rating, image, description }.
+    match /tutors/{tutorId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Bloques horarios: { tutor_id, day_of_week, start_time, end_time, slot }.
+    match /tutor_availability/{slotId} {
+      allow read: if true;
+      allow create: if ownsTutor(request.resource.data.tutor_id);
+      allow update, delete: if ownsTutor(resource.data.tutor_id);
+    }
+
+    // Reservas: { student_id, tutor_id, scheduled_at, status, topic, meeting_url, location,
+    //             duration_minutes, tutor: { name, image }, student: { name, career_id }, subject: { name } }.
+    match /bookings/{bookingId} {
+      allow read: if signedIn()
+        && (resource.data.student_id == request.auth.uid || ownsTutor(resource.data.tutor_id));
+      allow create: if signedIn()
+        && request.resource.data.student_id == request.auth.uid
+        && request.resource.data.status == 'pending';
+      // El estudiante puede cancelar o reprogramar; el tutor acepta, rechaza o finaliza.
+      allow update: if signedIn() && (
+        (resource.data.student_id == request.auth.uid
+          && request.resource.data.status in ['pending', 'confirmed', 'cancelled']
+          && (request.resource.data.status == resource.data.status || request.resource.data.status == 'cancelled')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'scheduled_at']))
+        || (ownsTutor(resource.data.tutor_id)
+          && request.resource.data.status in ['confirmed', 'rejected', 'completed']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+      );
+      allow delete: if false;
+    }
+
+    // Postulaciones para ser tutor (FormularioSolicitudTutor.jsx).
+    match /solicitudes_tutor/{solicitudId} {
+      allow read: if signedIn() && resource.data.estudiante_id == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.estudiante_id == request.auth.uid
+        && request.resource.data.estado == 'pendiente';
+      allow update, delete: if false;
+    }
+  }
+}
