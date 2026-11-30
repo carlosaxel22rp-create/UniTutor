@@ -193,9 +193,10 @@ function FormularioSolicitudTutor({ onBack, session }) {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
-  // Solicitudes del alumno actual y asesorías recibidas como tutor
+  // Solicitudes del alumno actual, asesorías recibidas como tutor y agendadas como estudiante
   const [misSolicitudes, setMisSolicitudes] = useState([]);
   const [asesoriasRecibidas, setAsesoriasRecibidas] = useState([]);
+  const [misAsesoriasAgendadas, setMisAsesoriasAgendadas] = useState([]);
   const [bookingActionId, setBookingActionId] = useState(null);
   const [bookingActionError, setBookingActionError] = useState('');
   const [loadingMisSolicitudes, setLoadingMisSolicitudes] = useState(() => Boolean(auth.currentUser));
@@ -219,8 +220,9 @@ function FormularioSolicitudTutor({ onBack, session }) {
       getDoc(doc(db, 'profiles', user.uid)),
       getDocs(collection(db, 'subjects')),
       getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', user.uid))),
+      getDocs(query(collection(db, 'bookings'), where('estudiante_id', '==', user.uid))),
     ])
-      .then(([reqSnap, profileSnap, subjectsSnap, bookingsSnap]) => {
+      .then(([reqSnap, profileSnap, subjectsSnap, tutorBookingsSnap, studentBookingsSnap]) => {
         if (!active) return;
 
         const subs = [];
@@ -231,11 +233,15 @@ function FormularioSolicitudTutor({ onBack, session }) {
         reqSnap.forEach((d) => list.push({ id: d.id, ...d.data() }));
         setMisSolicitudes(list);
 
-        const bList = [];
-        bookingsSnap.forEach((d) => bList.push({ id: d.id, ...d.data() }));
-        // Ordenar más recientes primero
-        bList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-        setAsesoriasRecibidas(bList);
+        const bTutorList = [];
+        tutorBookingsSnap.forEach((d) => bTutorList.push({ id: d.id, ...d.data() }));
+        bTutorList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setAsesoriasRecibidas(bTutorList);
+
+        const bStudentList = [];
+        studentBookingsSnap.forEach((d) => bStudentList.push({ id: d.id, ...d.data() }));
+        bStudentList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setMisAsesoriasAgendadas(bStudentList);
 
         if (profileSnap.exists()) {
           const p = profileSnap.data();
@@ -449,6 +455,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
 
       const diasOrdenados = DIAS_SEMANA.filter((d) => diasSeleccionados.includes(d));
       const resumenDisponibilidad = `${diasOrdenados.join(', ')} • ${horasSeleccionadas.join(', ')}`;
+      const materiaTrimmed = materiaPrincipal.trim();
 
       const newDocData = {
         estudiante_id: user.uid,
@@ -456,7 +463,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
         estudiante_matricula: session?.matricula || '',
         estudiante_carrera: carreraId,
         cuatrimestre,
-        materia_principal: materiaPrincipal.trim(),
+        materia_principal: materiaTrimmed,
         calificacion_materia: parseFloat(calificacion),
         dias_disponibles: diasOrdenados,
         horarios_disponibles: horasSeleccionadas,
@@ -477,6 +484,14 @@ function FormularioSolicitudTutor({ onBack, session }) {
 
       const docRef = await addDoc(collection(db, 'solicitudes_tutor'), newDocData);
       setMisSolicitudes((prev) => [{ id: docRef.id, ...newDocData }, ...prev]);
+
+      // Notificar al administrador (campanita + correo) sin bloquear el flujo si falla red
+      apiRequest('/api/solicitudes/notificar-admin', 'POST', {
+        solicitud_id: docRef.id,
+        materia_principal: materiaTrimmed,
+      }).catch((notifErr) => {
+        console.warn('No se pudo enviar la alerta al administrador:', notifErr);
+      });
 
       setSuccess(true);
       resetForm();
@@ -623,6 +638,48 @@ function FormularioSolicitudTutor({ onBack, session }) {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* APARTADO DE ASESORÍAS SOLICITADAS POR EL ALUMNO (CONFIRMADAS / PENDIENTES) */}
+      {!loadingMisSolicitudes && misAsesoriasAgendadas.length > 0 && (
+        <div className="bg-[#151E32] border border-slate-800 rounded-3xl p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-5 h-5 text-orange-400" />
+            <h3 className="text-lg font-bold text-white">Mis asesorías agendadas</h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {misAsesoriasAgendadas.map((booking) => {
+              const folio = booking.folio || `UNI-${booking.id.slice(0, 6).toUpperCase()}`;
+              return (
+                <div
+                  key={booking.id}
+                  className="bg-slate-800/60 border border-slate-700 rounded-2xl p-4 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <p className="font-bold text-white text-sm">
+                      {booking.subject_name || booking.subject_id}
+                    </p>
+                    <p className="text-xs text-slate-300 mt-0.5">{booking.fecha_hora}</p>
+                    <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                      Folio: {folio} • {booking.modalidad || 'Virtual'}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase border shrink-0 ${
+                      booking.estado === 'confirmada'
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                        : booking.estado === 'rechazada'
+                        ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                        : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                    }`}
+                  >
+                    {booking.estado || 'pendiente'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

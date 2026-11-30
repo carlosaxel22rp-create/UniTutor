@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Bell,
   GraduationCap,
   CheckCircle2,
   BookOpen,
@@ -22,10 +21,9 @@ import { db, auth } from './lib/firebase';
 import { apiRequest } from './lib/api';
 import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
-import StudentDashboard from './components/StudentDashboard';
-import TutorDashboard from './components/TutorDashboard';
 import AdminDashboard from './components/AdminDashboard';
 import ConstanciaModal from './components/ConstanciaModal';
+import NotificationBell from './components/NotificationBell';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 import {
   careers,
@@ -74,7 +72,6 @@ function App() {
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [selectedTutor, setSelectedTutor] = useState(null);
   const [showTutorForm, setShowTutorForm] = useState(false);
-  const [showDashboard, setShowDashboard] = useState(false);
   const [dbSubjects, setDbSubjects] = useState([]);
   const [approvedRequests, setApprovedRequests] = useState([]);
   const [profilesById, setProfilesById] = useState({});
@@ -87,6 +84,34 @@ function App() {
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState(null);
+
+  // Manejo de navegación directa desde notificaciones y enlaces de correo (?view=...)
+  const handleAppNavigate = (route) => {
+    if (!route) return;
+    window.history.pushState({}, '', route);
+    const queryString = route.includes('?') ? route.split('?')[1] : '';
+    const params = new URLSearchParams(queryString);
+    const targetView = params.get('view');
+
+    if (targetView === 'asesorias' || targetView === 'tutor-panel') {
+      setShowTutorForm(true);
+    } else {
+      setShowTutorForm(false);
+    }
+  };
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get('view');
+      if (view === 'asesorias' || view === 'tutor-panel') {
+        setShowTutorForm(true);
+      }
+    };
+    syncFromUrl();
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, []);
 
   useEffect(() => {
     let subscription;
@@ -176,7 +201,7 @@ function App() {
     setSelectedSubject(null);
     setSelectedTutor(null);
     setShowTutorForm(false);
-    setShowDashboard(false);
+    window.history.pushState({}, '', '/');
   };
 
   const userInitials = (session.name || 'U')
@@ -250,7 +275,7 @@ function App() {
       });
 
       setBookingSuccess({
-        bookingId: result.booking_id,
+        bookingId: result.folio || result.booking_id,
         fechaHora,
         modalidad: 'Virtual',
       });
@@ -335,25 +360,7 @@ function App() {
         </div>
 
         <div className="flex items-center gap-6">
-          {session.role === 'tutor' && (
-            <button
-              type="button"
-              onClick={() => setShowDashboard(true)}
-              className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
-            >
-              <GraduationCap className="w-4 h-4" /> Panel de Tutor
-            </button>
-          )}
-          {!isAdmin && session.role !== 'tutor' && (
-            <button
-              type="button"
-              onClick={() => setShowDashboard(true)}
-              className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-300 hover:text-blue-400 transition-colors"
-            >
-              <CalendarDays className="w-4 h-4" /> Mis tutorías
-            </button>
-          )}
-          {!isAdmin && session.role !== 'tutor' && (
+          {!isAdmin && (
             <button
               type="button"
               onClick={() => setShowTutorForm(true)}
@@ -379,10 +386,10 @@ function App() {
               )}
             </button>
           )}
-          <button type="button" className="relative text-slate-400 hover:text-white transition-colors">
-            <Bell className="w-5 h-5" />
-            <span className="absolute -top-1 -right-1 bg-orange-500 w-2.5 h-2.5 rounded-full border-2 border-[#0F172A]"></span>
-          </button>
+
+          {/* Campanita de notificaciones en tiempo real */}
+          <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
+
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center overflow-hidden">
               <span className="text-sm font-bold text-white">{userInitials}</span>
@@ -406,13 +413,14 @@ function App() {
       <main className="max-w-6xl mx-auto px-6 py-12">
         {isAdmin ? (
           <AdminDashboard />
-        ) : session.role === 'tutor' ? (
-          <TutorDashboard session={session} />
-        ) : showDashboard ? (
-          <StudentDashboard session={session} onBack={() => setShowDashboard(false)} />
         ) : showTutorForm ? (
-          <FormularioSolicitudTutor session={session} onBack={() => setShowTutorForm(false)} />
-
+          <FormularioSolicitudTutor
+            session={session}
+            onBack={() => {
+              setShowTutorForm(false);
+              window.history.pushState({}, '', '/');
+            }}
+          />
         ) : (
           <>
             {/* HERO SECTION - Se oculta al seleccionar tutor */}
