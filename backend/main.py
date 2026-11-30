@@ -1,11 +1,25 @@
-from datetime import datetime, timezone
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+import os
 from pathlib import Path
+import smtplib
 from urllib.parse import quote
-from fastapi import Depends, FastAPI, Header, HTTPException
+from zoneinfo import ZoneInfo
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import firebase_admin
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
 
 BASE_DIR = Path(__file__).resolve().parent
 cred_path = BASE_DIR / "serviceAccountKey.json"
@@ -16,7 +30,241 @@ if not firebase_admin._apps:
 
 db = firestore.client()
 
-app = FastAPI(title="UniTutor API", version="1.0.0")
+APP_URL = os.getenv("APP_URL", "http://localhost:5173")
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASS = os.getenv("SMTP_PASS", "")
+TZ_MX = ZoneInfo("America/Mexico_City")
+
+DIAS_MAP = {
+    "lunes": 0,
+    "martes": 1,
+    "miércoles": 2,
+    "miercoles": 2,
+    "jueves": 3,
+    "viernes": 4,
+    "sábado": 5,
+    "sabado": 5,
+    "domingo": 6,
+}
+
+
+def calcular_proxima_fecha_sesion(fecha_hora_str: str, referencia_iso: str = "") -> datetime | None:
+    """
+    Convierte strings como 'Lunes - 04:00 PM' en un datetime exacto en zona horaria de México
+    a partir de la fecha en que se creó/confirmó la reserva.
+    """
+    if not fecha_hora_str or "-" not in fecha_hora_str:
+        return None
+
+    try:
+        dia_raw, hora_raw = [p.strip() for p in fecha_hora_str.split("-", 1)]
+        dia_idx = DIAS_MAP.get(dia_raw.lower())
+        if dia_idx is None:
+            return None
+
+        hora_dt = datetime.strptime(hora_raw.upper(), "%I:%M %p")
+
+        if referencia_iso:
+            base_dt = datetime.fromisoformat(referencia_iso.replace("Z", "+00:00")).astimezone(TZ_MX)
+        else:
+            base_dt = datetime.now(TZ_MX)
+
+        dias_adelante = (dia_idx - base_dt.weekday()) % 7
+        objetivo = base_dt.replace(
+            hour=hora_dt.hour,
+            minute=hora_dt.minute,
+            second=0,
+            microsecond=0,
+        ) + timedelta(days=dias_adelante)
+
+        # Si cayó en el mismo día pero la hora ya había pasado al reservar, pasa a la siguiente semana
+        if objetivo <= base_dt:
+            objetivo += timedelta(days=7)
+
+        return objetivo
+    except Exception:
+        return None
+
+
+def _enviar_correo_smtp(destinatario: str, titulo: str, mensaje: str, ruta_destino: str):
+    if not (destinatario and SMTP_USER and SMTP_PASS):
+        return
+
+    enlace_directo = f"{APP_URL}{ruta_destino}"
+    html_body = f"""
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; background: #0f172a; color: #f8fafc; border-radius: 14px; overflow: hidden; border: 1px solid #1e293b;">
+      <div style="background: #1d4ed8; padding: 18px 24px;">
+        <h2 style="margin: 0; font-size: 18px; color: #ffffff;">UniTutor · UTOM</h2>
+      </div>
+      <div style="padding: 24px;">
+        <h3 style="margin-top: 0; color: #ffffff; font-size: 17px;">{titulo}</h3>
+        <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">{mensaje}</p>
+        <div style="margin: 26px 0;">
+          <a href="{enlace_directo}"
+             style="background: #2563eb; color: #ffffff; padding: 12px 22px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">
+            Abrir en UniTutor
+          </a>
+        </div>
+        <p style="color: #64748b; font-size: 12px; margin-bottom: 0;">
+          Enlace directo: <a href="{enlace_directo}" style="color: #60a5fa;">{enlace_directo}</a>
+        </p>
+      </div>
+    </div>
+    """
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = f"UniTutor: {titulo}"
+    msg["From"] = f"UniTutor UTOM <{SMTP_USER}>"
+    msg["To"] = destinatario
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(SMTP_USER, SMTP_PASS)
+            server.sendmail(SMTP_USER, destinatario, msg.as_string())
+    except Exception as exc:
+        print(f"Error enviando correo a {destinatario}: {exc}")
+
+
+def notificar_usuario(
+    background_tasks: BackgroundTasks | None,
+    user_id: str,
+    email: str,
+    titulo: str,
+    mensaje: str,
+    tipo: str,
+    ruta_destino: str = "/",
+):
+    if not user_id:
+        return
+
+    # 1. Guardar notificación en tiempo real en Firestore (campanita)
+    db.collection("notifications").add({
+        "user_id": user_id,
+        "title": titulo,
+        "message": mensaje,
+        "type": tipo,
+        "route": ruta_destino,
+        "read": False,
+        "created_at": firestore.SERVER_TIMESTAMP,
+    })
+
+    # 2. Enviar correo (en segundo plano si viene de un endpoint, o directo si viene del scheduler)
+    if email:
+        if background_tasks is not None:
+            background_tasks.add_task(
+                _enviar_correo_smtp,
+                email,
+                titulo,
+                mensaje,
+                ruta_destino,
+            )
+        else:
+            _enviar_correo_smtp(email, titulo, mensaje, ruta_destino)
+
+
+def revisar_y_enviar_recordatorios():
+    """
+    Revisa todas las asesorías confirmadas y envía recordatorios:
+    - 24 horas antes (ventana entre 23h y 24h)
+    - 1 hora antes (ventana entre 15min y 60min)
+    """
+    ahora = datetime.now(TZ_MX)
+    confirmadas = db.collection("bookings").where("estado", "==", "confirmada").get()
+
+    for doc in confirmadas:
+        data = doc.to_dict()
+        fecha_sesion_iso = data.get("fecha_sesion_iso")
+
+        if fecha_sesion_iso:
+            try:
+                fecha_sesion = datetime.fromisoformat(fecha_sesion_iso).astimezone(TZ_MX)
+            except Exception:
+                fecha_sesion = calcular_proxima_fecha_sesion(
+                    data.get("fecha_hora", ""),
+                    data.get("created_at", ""),
+                )
+        else:
+            fecha_sesion = calcular_proxima_fecha_sesion(
+                data.get("fecha_hora", ""),
+                data.get("created_at", ""),
+            )
+            if fecha_sesion:
+                doc.reference.update({"fecha_sesion_iso": fecha_sesion.isoformat()})
+
+        if not fecha_sesion:
+            continue
+
+        segundos_restantes = (fecha_sesion - ahora).total_seconds()
+        if segundos_restantes <= 0:
+            continue
+
+        horas_restantes = segundos_restantes / 3600.0
+        folio = data.get("folio") or f"UNI-{doc.id[:6].upper()}"
+        materia = data.get("subject_name") or data.get("subject_id") or "Asesoría"
+        horario_txt = data.get("fecha_hora", "")
+
+        # 1) Recordatorio 1 día antes (24 horas)
+        if 1.5 < horas_restantes <= 24.0 and not data.get("recordatorio_24h_enviado"):
+            _disparar_recordatorio_doble(
+                doc.reference,
+                data,
+                campo_flag="recordatorio_24h_enviado",
+                titulo=f"Recordatorio: Asesoría mañana ({folio})",
+                mensaje=f"Tu asesoría virtual de {materia} está programada para mañana ({horario_txt}).",
+            )
+
+        # 2) Recordatorio 1 hora antes
+        if 0.1 < horas_restantes <= 1.0 and not data.get("recordatorio_1h_enviado"):
+            _disparar_recordatorio_doble(
+                doc.reference,
+                data,
+                campo_flag="recordatorio_1h_enviado",
+                titulo=f"¡Tu asesoría empieza en menos de 1 hora! ({folio})",
+                mensaje=f"Prepárate para tu sesión virtual de {materia} hoy a las {horario_txt}.",
+            )
+
+
+def _disparar_recordatorio_doble(doc_ref, booking_data: dict, campo_flag: str, titulo: str, mensaje: str):
+    # Marcar primero como enviado para evitar duplicados
+    doc_ref.update({campo_flag: True})
+
+    estudiante_id = booking_data.get("estudiante_id", "")
+    tutor_id = booking_data.get("tutor_id", "")
+
+    for uid in {estudiante_id, tutor_id}:
+        if not uid:
+            continue
+        prof_snap = db.collection("profiles").document(uid).get()
+        prof_data = prof_snap.to_dict() if prof_snap.exists else {}
+        notificar_usuario(
+            background_tasks=None,
+            user_id=uid,
+            email=prof_data.get("email", ""),
+            titulo=titulo,
+            mensaje=mensaje,
+            tipo="booking_reminder",
+            ruta_destino="/?view=asesorias",
+        )
+
+
+async def _loop_recordatorios():
+    while True:
+        try:
+            await asyncio.to_thread(revisar_y_enviar_recordatorios)
+        except Exception as exc:
+            print(f"Error en ciclo de recordatorios: {exc}")
+        await asyncio.sleep(120)  # Revisa cada 2 minutos
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(_loop_recordatorios())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="UniTutor API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,7 +290,12 @@ def verificar_token(authorization: str = Header(...)):
 
 class GestionSolicitudSchema(BaseModel):
     solicitud_id: str
-    estado: str  # "aprobado" | "rechazado" | "pendiente"
+    estado: str
+
+
+class NotificarSolicitudAdminSchema(BaseModel):
+    solicitud_id: str
+    materia_principal: str
 
 
 class CrearBookingSchema(BaseModel):
@@ -55,7 +308,7 @@ class CrearBookingSchema(BaseModel):
 
 class GestionarBookingSchema(BaseModel):
     booking_id: str
-    estado: str  # "confirmada" | "rechazada"
+    estado: str
 
 
 @app.get("/api/health")
@@ -63,9 +316,55 @@ def health_check():
     return {"status": "ok", "project": "unitutor-3a6af"}
 
 
+@app.post("/api/solicitudes/notificar-admin")
+def notificar_nueva_solicitud_admin(
+    payload: NotificarSolicitudAdminSchema,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verificar_token),
+):
+    est_snap = db.collection("profiles").document(user["uid"]).get()
+    est_data = est_snap.to_dict() if est_snap.exists else {}
+    estudiante_nombre = est_data.get("name") or user.get("email") or "Un estudiante"
+
+    admins_snaps = db.collection("profiles").where("role", "==", "admin").get()
+    notificados = set()
+
+    for admin_doc in admins_snaps:
+        admin_data = admin_doc.to_dict()
+        admin_uid = admin_doc.id
+        notificados.add(admin_uid)
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=admin_uid,
+            email=admin_data.get("email", "admin@utom.edu.mx"),
+            titulo="Nueva solicitud para ser tutor",
+            mensaje=f"{estudiante_nombre} envió una solicitud para impartir {payload.materia_principal}.",
+            tipo="solicitud_new",
+            ruta_destino="/",
+        )
+
+    if not notificados:
+        try:
+            admin_auth = auth.get_user_by_email("admin@utom.edu.mx")
+            notificar_usuario(
+                background_tasks=background_tasks,
+                user_id=admin_auth.uid,
+                email="admin@utom.edu.mx",
+                titulo="Nueva solicitud para ser tutor",
+                mensaje=f"{estudiante_nombre} envió una solicitud para impartir {payload.materia_principal}.",
+                tipo="solicitud_new",
+                ruta_destino="/",
+            )
+        except Exception as exc:
+            print(f"No se encontró usuario admin@utom.edu.mx: {exc}")
+
+    return {"ok": True}
+
+
 @app.post("/api/admin/solicitudes")
 def gestionar_solicitud(
     payload: GestionSolicitudSchema,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(verificar_token),
 ):
     if payload.estado not in ("aprobado", "rechazado", "pendiente"):
@@ -151,6 +450,24 @@ def gestionar_solicitud(
                 transaction.update(profile_ref, {"role": "student"})
 
     ejecutar_cambio(db.transaction())
+
+    if payload.estado in ("aprobado", "rechazado"):
+        es_aprobado = payload.estado == "aprobado"
+        correo_destino = profile_data.get("email") or sol_data.get("email", "")
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=estudiante_id,
+            email=correo_destino,
+            titulo="¡Tu solicitud de tutor fue aprobada!" if es_aprobado else "Actualización en tu solicitud de tutor",
+            mensaje=(
+                f"Felicidades {nombre_tutor}, ya eres tutor par oficial en UniTutor para la materia {materia}."
+                if es_aprobado
+                else f"Tu postulación como tutor para {materia} fue rechazada por la administración."
+            ),
+            tipo="tutor_approved" if es_aprobado else "tutor_rejected",
+            ruta_destino="/?view=tutor-panel" if es_aprobado else "/",
+        )
+
     return {
         "ok": True,
         "estudiante_id": estudiante_id,
@@ -161,6 +478,7 @@ def gestionar_solicitud(
 @app.post("/api/bookings")
 def crear_booking(
     payload: CrearBookingSchema,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(verificar_token),
 ):
     estudiante_id = user["uid"]
@@ -193,12 +511,14 @@ def crear_booking(
     if len(choques) > 0:
         raise HTTPException(status_code=409, detail="Ese horario ya está ocupado")
 
-    # Obtener datos del estudiante que agenda para mostrarlos al tutor
     est_snap = db.collection("profiles").document(estudiante_id).get()
     est_data = est_snap.to_dict() if est_snap.exists else {}
     estudiante_nombre = est_data.get("name") or user.get("email") or "Estudiante UTOM"
     estudiante_matricula = est_data.get("matricula", "")
     materia_nombre = payload.subject_name.strip() or payload.subject_id
+
+    ahora_iso = datetime.now(timezone.utc).isoformat()
+    proxima_sesion = calcular_proxima_fecha_sesion(payload.fecha_hora, ahora_iso)
 
     _, ref = db.collection("bookings").add({
         "estudiante_id": estudiante_id,
@@ -208,16 +528,35 @@ def crear_booking(
         "subject_id": payload.subject_id,
         "subject_name": materia_nombre,
         "fecha_hora": payload.fecha_hora,
+        "fecha_sesion_iso": proxima_sesion.isoformat() if proxima_sesion else "",
         "modalidad": "Virtual",
         "estado": "pendiente",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "recordatorio_24h_enviado": False,
+        "recordatorio_1h_enviado": False,
+        "created_at": ahora_iso,
     })
-    return {"ok": True, "booking_id": ref.id}
+
+    folio = f"UNI-{ref.id[:6].upper()}"
+
+    tutor_profile_snap = db.collection("profiles").document(tutor_uid).get()
+    tutor_profile = tutor_profile_snap.to_dict() if tutor_profile_snap.exists else {}
+    notificar_usuario(
+        background_tasks=background_tasks,
+        user_id=tutor_uid,
+        email=tutor_profile.get("email", ""),
+        titulo=f"Nueva asesoría solicitada ({folio})",
+        mensaje=f"{estudiante_nombre} agendó una asesoría contigo de {materia_nombre} ({payload.fecha_hora}).",
+        tipo="booking_new",
+        ruta_destino="/?view=asesorias",
+    )
+
+    return {"ok": True, "booking_id": ref.id, "folio": folio}
 
 
 @app.post("/api/bookings/gestionar")
 def gestionar_booking(
     payload: GestionarBookingSchema,
+    background_tasks: BackgroundTasks,
     user: dict = Depends(verificar_token),
 ):
     if payload.estado not in ("confirmada", "rechazada"):
@@ -235,10 +574,35 @@ def gestionar_booking(
             detail="No tienes permiso para responder esta asesoría.",
         )
 
-    booking_ref.update({
+    ahora_iso = datetime.now(timezone.utc).isoformat()
+    proxima_sesion = calcular_proxima_fecha_sesion(booking_data.get("fecha_hora", ""), ahora_iso)
+
+    update_fields = {
         "estado": payload.estado,
-        "respondido_en": datetime.now(timezone.utc).isoformat(),
-    })
+        "respondido_en": ahora_iso,
+    }
+    if payload.estado == "confirmada" and proxima_sesion:
+        update_fields["fecha_sesion_iso"] = proxima_sesion.isoformat()
+
+    booking_ref.update(update_fields)
+
+    estudiante_id = booking_data.get("estudiante_id", "")
+    if estudiante_id:
+        est_snap = db.collection("profiles").document(estudiante_id).get()
+        est_data = est_snap.to_dict() if est_snap.exists else {}
+        folio = booking_data.get("folio") or f"UNI-{payload.booking_id[:6].upper()}"
+        materia = booking_data.get("subject_name") or booking_data.get("subject_id") or "la materia"
+        es_confirmada = payload.estado == "confirmada"
+
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=estudiante_id,
+            email=est_data.get("email", ""),
+            titulo=f"Asesoría confirmada ({folio})" if es_confirmada else f"Asesoría rechazada ({folio})",
+            mensaje=f"Tu solicitud de asesoría de {materia} ha sido {payload.estado} por el tutor.",
+            tipo="booking_status",
+            ruta_destino="/?view=asesorias",
+        )
 
     return {
         "ok": True,

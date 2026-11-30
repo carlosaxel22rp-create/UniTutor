@@ -1,6 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -15,21 +16,82 @@ service cloud.firestore {
       );
     }
 
+    function isNonEmptyString(val) {
+      return val is string && val.size() > 0;
+    }
+
+    function validProfileData(data) {
+      return data.keys().hasAll(['career_id', 'email', 'matricula', 'name', 'role'])
+        && isNonEmptyString(data.career_id)
+        && isNonEmptyString(data.email)
+        && isNonEmptyString(data.matricula)
+        && isNonEmptyString(data.name)
+        && data.role in ['student', 'tutor', 'admin'];
+    }
+
+    function validSolicitudCreate(data) {
+      return data.keys().hasAll([
+          'calificacion_materia',
+          'created_at',
+          'descripcion',
+          'disponibilidad_horaria',
+          'estado',
+          'estudiante_carrera',
+          'estudiante_id',
+          'estudiante_matricula',
+          'estudiante_nombre',
+          'materia_principal'
+        ])
+        && data.estudiante_id == request.auth.uid
+        && isNonEmptyString(data.estudiante_matricula)
+        && isNonEmptyString(data.estudiante_nombre)
+        && isNonEmptyString(data.estudiante_carrera)
+        && isNonEmptyString(data.materia_principal)
+        && isNonEmptyString(data.disponibilidad_horaria)
+        && isNonEmptyString(data.descripcion)
+        && (data.calificacion_materia is int || data.calificacion_materia is float)
+        && data.calificacion_materia >= 8.0
+        && data.calificacion_materia <= 10.0
+        && data.estado == 'pendiente';
+    }
+
+    function validBookingCreate(data) {
+      return data.keys().hasAll([
+          'created_at',
+          'estado',
+          'estudiante_id',
+          'fecha_hora',
+          'modalidad',
+          'subject_id',
+          'tutor_id'
+        ])
+        && data.estudiante_id == request.auth.uid
+        && isNonEmptyString(data.tutor_id)
+        && isNonEmptyString(data.subject_id)
+        && isNonEmptyString(data.fecha_hora)
+        && data.modalidad == 'Virtual'
+        && data.estado in ['pendiente', 'confirmada'];
+    }
+
     // Perfiles de estudiantes y administradores
     match /profiles/{userId} {
       allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isSignedIn()
+        && (request.auth.uid == userId || isAdmin())
+        && validProfileData(request.resource.data)
+        && (request.resource.data.role != 'admin' || isAdmin());
       allow delete: if isAdmin();
     }
 
     // Solicitudes para ser tutor
     match /solicitudes_tutor/{solicitudId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.estudiante_id == request.auth.uid;
+      allow create: if isSignedIn() && validSolicitudCreate(request.resource.data);
       allow update: if isAdmin() || (
         isSignedIn() &&
         resource.data.estudiante_id == request.auth.uid &&
-        request.resource.data.estado == resource.data.estado
+        request.resource.data.estado == resource.data.estado &&
+        request.resource.data.estudiante_id == resource.data.estudiante_id
       );
       allow delete: if isAdmin();
     }
@@ -37,22 +99,58 @@ service cloud.firestore {
     // Catálogo universitario: carreras, materias y tutores
     match /careers/{careerId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasAll(['code', 'id', 'name'])
+        && isNonEmptyString(request.resource.data.code)
+        && isNonEmptyString(request.resource.data.name);
     }
 
     match /subjects/{subjectId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasAll(['career_id', 'career_name', 'id', 'name', 'semester'])
+        && isNonEmptyString(request.resource.data.career_id)
+        && isNonEmptyString(request.resource.data.name)
+        && isNonEmptyString(request.resource.data.semester);
     }
 
     match /tutors/{tutorId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasAll(['age', 'description', 'hours', 'name', 'rating'])
+        && isNonEmptyString(request.resource.data.name)
+        && request.resource.data.hours is list
+        && (request.resource.data.rating is int || request.resource.data.rating is float)
+        && request.resource.data.rating >= 0
+        && request.resource.data.rating <= 10;
     }
 
+    // Reservas de tutorías virtuales
     match /bookings/{bookingId} {
-      allow read, create, update: if isSignedIn();
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validBookingCreate(request.resource.data);
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.estudiante_id == request.auth.uid ||
+        resource.data.tutor_id == request.auth.uid
+      ) && request.resource.data.estado in ['pendiente', 'confirmada', 'rechazada', 'cancelada', 'completada'];
       allow delete: if isAdmin();
+    }
+
+    // Bitácora de auditoría (solo lectura para admin; escritura exclusiva del servidor)
+    match /bitacora_auditoria/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Notificaciones internas en tiempo real (get y list separados para consultas onSnapshot)
+    match /notifications/{notificationId} {
+      allow get, list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.user_id == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+      allow create, delete: if false;
     }
   }
 }

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Bell,
   GraduationCap,
   CheckCircle2,
   BookOpen,
@@ -24,6 +23,7 @@ import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
 import AdminDashboard from './components/AdminDashboard';
 import ConstanciaModal from './components/ConstanciaModal';
+import NotificationBell from './components/NotificationBell';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 import {
   careers,
@@ -84,6 +84,34 @@ function App() {
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState(null);
+
+  // Manejo de navegación directa desde notificaciones y enlaces de correo (?view=...)
+  const handleAppNavigate = (route) => {
+    if (!route) return;
+    window.history.pushState({}, '', route);
+    const queryString = route.includes('?') ? route.split('?')[1] : '';
+    const params = new URLSearchParams(queryString);
+    const targetView = params.get('view');
+
+    if (targetView === 'asesorias' || targetView === 'tutor-panel') {
+      setShowTutorForm(true);
+    } else {
+      setShowTutorForm(false);
+    }
+  };
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get('view');
+      if (view === 'asesorias' || view === 'tutor-panel') {
+        setShowTutorForm(true);
+      }
+    };
+    syncFromUrl();
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, []);
 
   useEffect(() => {
     let subscription;
@@ -173,6 +201,7 @@ function App() {
     setSelectedSubject(null);
     setSelectedTutor(null);
     setShowTutorForm(false);
+    window.history.pushState({}, '', '/');
   };
 
   const userInitials = (session.name || 'U')
@@ -246,7 +275,7 @@ function App() {
       });
 
       setBookingSuccess({
-        bookingId: result.booking_id,
+        bookingId: result.folio || result.booking_id,
         fechaHora,
         modalidad: 'Virtual',
       });
@@ -357,10 +386,10 @@ function App() {
               )}
             </button>
           )}
-          <button type="button" className="relative text-slate-400 hover:text-white transition-colors">
-            <Bell className="w-5 h-5" />
-            <span className="absolute -top-1 -right-1 bg-orange-500 w-2.5 h-2.5 rounded-full border-2 border-[#0F172A]"></span>
-          </button>
+
+          {/* Campanita de notificaciones en tiempo real */}
+          <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
+
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center overflow-hidden">
               <span className="text-sm font-bold text-white">{userInitials}</span>
@@ -385,7 +414,13 @@ function App() {
         {isAdmin ? (
           <AdminDashboard />
         ) : showTutorForm ? (
-          <FormularioSolicitudTutor session={session} onBack={() => setShowTutorForm(false)} />
+          <FormularioSolicitudTutor
+            session={session}
+            onBack={() => {
+              setShowTutorForm(false);
+              window.history.pushState({}, '', '/');
+            }}
+          />
         ) : (
           <>
             {/* HERO SECTION - Se oculta al seleccionar tutor */}
