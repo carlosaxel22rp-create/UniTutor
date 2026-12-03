@@ -25,6 +25,7 @@ import AdminDashboard from './components/AdminDashboard';
 import ConstanciaModal from './components/ConstanciaModal';
 import NotificationBell from './components/NotificationBell';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
+import { obtenerProximaFechaDia } from './lib/dateUtils';
 import {
   careers,
   semesters,
@@ -229,16 +230,27 @@ function App() {
     setSelectedTutor(null);
   };
 
+  // Calcula dinámicamente las fechas reales más próximas (ej. "Lunes 7 Dic", "Martes 8 Dic")
+  // ordenadas cronológicamente y saltando +7 días automáticamente si ya pasaron
+  const buildDynamicDaysForTutor = (tutor) => {
+    const rawDays = tutor?.days?.length > 0 ? tutor.days : DEFAULT_DAYS;
+    const rawHours = tutor?.hours?.length > 0 ? tutor.hours : DEFAULT_HOURS;
+    return rawDays
+      .map((d) => obtenerProximaFechaDia(d, rawHours))
+      .sort((a, b) => a.fechaObj.getTime() - b.fechaObj.getTime());
+  };
+
   const handleTutorSelect = (tutor) => {
     const tutorDays = tutor?.days?.length > 0 ? tutor.days : DEFAULT_DAYS;
     const tutorHours = tutor?.hours?.length > 0 ? tutor.hours : DEFAULT_HOURS;
+    const dynamicDays = buildDynamicDaysForTutor({ ...tutor, days: tutorDays, hours: tutorHours });
 
     setSelectedTutor({
       ...tutor,
       days: tutorDays,
       hours: tutorHours,
     });
-    setSelectedDay(tutorDays[0]);
+    setSelectedDay(dynamicDays[0]?.etiqueta || tutorDays[0]);
     setSelectedHour(tutorHours[0]);
     setBookingError('');
     setBookingSuccess(null);
@@ -343,6 +355,8 @@ function App() {
 
     return [...fromApproved, ...base];
   };
+
+  const dynamicTutorDays = selectedTutor ? buildDynamicDaysForTutor(selectedTutor) : [];
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans selection:bg-orange-500/30">
@@ -708,7 +722,7 @@ function App() {
                                 </div>
                               </div>
 
-                              {/* PANEL DE RESERVA VIRTUAL CON HORARIOS DEL TUTOR */}
+                              {/* PANEL DE RESERVA VIRTUAL CON FECHAS DINÁMICAS Y HORARIOS DEL TUTOR */}
                               <div className="bg-slate-800 border border-slate-700 rounded-3xl p-6 h-fit sticky top-24">
                                 <div className="flex items-center justify-between gap-2 mb-2">
                                   <h3 className="text-xl font-bold text-white flex items-center gap-2">
@@ -719,31 +733,31 @@ function App() {
                                   </span>
                                 </div>
                                 <p className="text-sm text-slate-400 mb-5">
-                                  Selecciona uno de los días y horarios registrados por {selectedTutor.name}.
+                                  Selecciona una de las próximas fechas y horarios disponibles de {selectedTutor.name}.
                                 </p>
 
-                                {/* Selector dinámico de días del tutor */}
+                                {/* Selector dinámico de próximas fechas reales del tutor */}
                                 <div className="mb-4">
                                   <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                                    Días disponibles
+                                    Próximas fechas disponibles
                                   </span>
                                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-slate-900/50 rounded-xl p-2">
-                                    {(selectedTutor.days || DEFAULT_DAYS).map((day) => (
+                                    {dynamicTutorDays.map((infoDia) => (
                                       <button
-                                        key={day}
+                                        key={infoDia.etiqueta}
                                         type="button"
                                         onClick={() => {
-                                          setSelectedDay(day);
+                                          setSelectedDay(infoDia.etiqueta);
                                           setBookingError('');
                                           setBookingSuccess(null);
                                         }}
                                         className={`py-2 px-2 text-center rounded-lg text-xs font-semibold transition-colors ${
-                                          selectedDay === day
+                                          selectedDay === infoDia.etiqueta
                                             ? 'bg-blue-600 text-white shadow'
                                             : 'text-slate-400 hover:text-white hover:bg-slate-800'
                                         }`}
                                       >
-                                        {day}
+                                        {infoDia.etiqueta}
                                       </button>
                                     ))}
                                   </div>

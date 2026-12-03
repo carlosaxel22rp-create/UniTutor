@@ -40,7 +40,9 @@ import {
   semesters,
   getSubjectsByCareerAndSemester,
 } from '../lib/catalogData';
+import { obtenerEstadoSalaVideollamada } from '../lib/dateUtils';
 import ConstanciaModal from './ConstanciaModal';
+import VideoCallModal from './VideoCallModal';
 
 const MIN_CALIFICACION = 8.0;
 const MAX_CALIFICACION = 10.0;
@@ -200,6 +202,8 @@ function FormularioSolicitudTutor({ onBack, session }) {
   const [bookingActionId, setBookingActionId] = useState(null);
   const [bookingActionError, setBookingActionError] = useState('');
   const [loadingMisSolicitudes, setLoadingMisSolicitudes] = useState(() => Boolean(auth.currentUser));
+  const [activeVideoBooking, setActiveVideoBooking] = useState(null);
+  const [ahoraTick, setAhoraTick] = useState(() => new Date());
 
   const [promedioGeneral, setPromedioGeneral] = useState('9.5');
   const [constanciaUrl, setConstanciaUrl] = useState('');
@@ -209,6 +213,11 @@ function FormularioSolicitudTutor({ onBack, session }) {
   const [constanciaError, setConstanciaError] = useState('');
   const [constanciaSuccess, setConstanciaSuccess] = useState('');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = setInterval(() => setAhoraTick(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const user = auth.currentUser;
@@ -279,14 +288,22 @@ function FormularioSolicitudTutor({ onBack, session }) {
     setBookingActionId(bookingId);
     setBookingActionError('');
     try {
-      await apiRequest('/api/bookings/gestionar', 'POST', {
+      const resp = await apiRequest('/api/bookings/gestionar', 'POST', {
         booking_id: bookingId,
         estado: nuevoEstado,
       });
 
       setAsesoriasRecibidas((prev) =>
         prev.map((item) =>
-          item.id === bookingId ? { ...item, estado: nuevoEstado } : item
+          item.id === bookingId
+            ? {
+                ...item,
+                estado: nuevoEstado,
+                fecha_sesion_iso: resp?.fecha_sesion_iso || item.fecha_sesion_iso,
+                sala_videollamada: resp?.sala_videollamada || item.sala_videollamada,
+                enlace_videollamada: resp?.enlace_videollamada || item.enlace_videollamada,
+              }
+            : item
         )
       );
     } catch (err) {
@@ -516,7 +533,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
         <ArrowLeft className="w-4 h-4" /> Volver al inicio
       </button>
 
-      {/* APARTADO DE ASESORÍAS AGENDADAS POR ESTUDIANTES (ACEPTAR / RECHAZAR) */}
+      {/* APARTADO DE ASESORÍAS AGENDADAS POR ESTUDIANTES (ACEPTAR / RECHAZAR / VIDEOLLAMADA 30 MIN ANTES) */}
       {!loadingMisSolicitudes && (esTutorAceptado || asesoriasRecibidas.length > 0) && (
         <div className="bg-[#151E32] border border-blue-500/30 rounded-3xl p-8 shadow-xl space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
@@ -533,7 +550,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                Revisa las asesorías virtuales que te han agendado tus compañeros y decide si las aceptas o rechazas.
+                Revisa las asesorías virtuales agendadas. El acceso a la videollamada se habilita 30 minutos antes de la sesión.
               </p>
             </div>
           </div>
@@ -560,6 +577,9 @@ function FormularioSolicitudTutor({ onBack, session }) {
                 const isPendiente = booking.estado === 'pendiente';
                 const isConfirmada = booking.estado === 'confirmada';
                 const isProcessing = bookingActionId === booking.id;
+                const estadoSala = isConfirmada
+                  ? obtenerEstadoSalaVideollamada(booking, ahoraTick)
+                  : null;
 
                 return (
                   <div
@@ -599,7 +619,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {isPendiente ? (
                         <>
                           <button
@@ -622,15 +642,33 @@ function FormularioSolicitudTutor({ onBack, session }) {
                           </button>
                         </>
                       ) : (
-                        <span
-                          className={`px-3 py-1.5 rounded-full text-xs font-bold uppercase border ${
-                            isConfirmada
-                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                              : 'bg-red-500/15 text-red-400 border-red-500/30'
-                          }`}
-                        >
-                          {isConfirmada ? 'Aceptada' : 'Rechazada'}
-                        </span>
+                        <>
+                          {isConfirmada &&
+                            (estadoSala?.disponible ? (
+                              <button
+                                type="button"
+                                onClick={() => setActiveVideoBooking(booking)}
+                                className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-colors shadow-md shadow-blue-600/20"
+                              >
+                                <Video className="w-4 h-4" />
+                                Entrar a sala
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-medium px-3 py-1.5 rounded-xl">
+                                <Clock className="w-3.5 h-3.5 text-blue-400" />
+                                {estadoSala?.mensaje}
+                              </span>
+                            ))}
+                          <span
+                            className={`px-3 py-1.5 rounded-full text-xs font-bold uppercase border ${
+                              isConfirmada
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                : 'bg-red-500/15 text-red-400 border-red-500/30'
+                            }`}
+                          >
+                            {isConfirmada ? 'Aceptada' : 'Rechazada'}
+                          </span>
+                        </>
                       )}
                     </div>
                   </div>
@@ -651,31 +689,55 @@ function FormularioSolicitudTutor({ onBack, session }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {misAsesoriasAgendadas.map((booking) => {
               const folio = booking.folio || `UNI-${booking.id.slice(0, 6).toUpperCase()}`;
+              const isConfirmada = booking.estado === 'confirmada';
+              const estadoSala = isConfirmada
+                ? obtenerEstadoSalaVideollamada(booking, ahoraTick)
+                : null;
+
               return (
                 <div
                   key={booking.id}
-                  className="bg-slate-800/60 border border-slate-700 rounded-2xl p-4 flex items-center justify-between gap-3"
+                  className="bg-slate-800/60 border border-slate-700 rounded-2xl p-4 flex flex-col justify-between gap-3"
                 >
-                  <div>
-                    <p className="font-bold text-white text-sm">
-                      {booking.subject_name || booking.subject_id}
-                    </p>
-                    <p className="text-xs text-slate-300 mt-0.5">{booking.fecha_hora}</p>
-                    <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                      Folio: {folio} • {booking.modalidad || 'Virtual'}
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-white text-sm">
+                        {booking.subject_name || booking.subject_id}
+                      </p>
+                      <p className="text-xs text-slate-300 mt-0.5">{booking.fecha_hora}</p>
+                      <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                        Folio: {folio} • {booking.modalidad || 'Virtual'}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase border shrink-0 ${
+                        isConfirmada
+                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                          : booking.estado === 'rechazada'
+                          ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                          : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                      }`}
+                    >
+                      {booking.estado || 'pendiente'}
+                    </span>
                   </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase border shrink-0 ${
-                      booking.estado === 'confirmada'
-                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                        : booking.estado === 'rechazada'
-                        ? 'bg-red-500/15 text-red-400 border-red-500/30'
-                        : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                    }`}
-                  >
-                    {booking.estado || 'pendiente'}
-                  </span>
+
+                  {isConfirmada &&
+                    (estadoSala?.disponible ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveVideoBooking(booking)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2 px-3 rounded-xl transition-colors shadow-md shadow-blue-600/20"
+                      >
+                        <Video className="w-4 h-4" />
+                        Entrar a sala virtual
+                      </button>
+                    ) : (
+                      <div className="w-full flex items-center justify-center gap-1.5 bg-slate-900/70 border border-slate-700/80 text-slate-400 text-[11px] py-2 px-3 rounded-xl">
+                        <Clock className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                        <span>{estadoSala?.mensaje}</span>
+                      </div>
+                    ))}
                 </div>
               );
             })}
@@ -1132,6 +1194,14 @@ function FormularioSolicitudTutor({ onBack, session }) {
             subjects: solicitudesAprobadas.map((s) => s.materia_principal),
           }}
           onClose={() => setPreviewModalOpen(false)}
+        />
+      )}
+
+      {activeVideoBooking && (
+        <VideoCallModal
+          booking={activeVideoBooking}
+          userName={session?.name || auth.currentUser?.email}
+          onClose={() => setActiveVideoBooking(null)}
         />
       )}
     </div>
