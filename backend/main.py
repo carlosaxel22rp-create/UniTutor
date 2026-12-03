@@ -5,6 +5,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import os
 from pathlib import Path
+import re
 import smtplib
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -46,6 +47,15 @@ DIAS_MAP = {
     "sabado": 5,
     "domingo": 6,
 }
+
+
+def construir_datos_videollamada(booking_id: str, materia: str = "") -> tuple[str, str]:
+    """
+    Genera un nombre de sala único y seguro para Jitsi Meet vinculado a la reserva.
+    """
+    slug_materia = re.sub(r"[^a-zA-Z0-9]+", "", materia)[:16] or "Asesoria"
+    nombre_sala = f"UniTutor-UTOM-{slug_materia}-{booking_id[:8]}"
+    return nombre_sala, f"https://meet.jit.si/{nombre_sala}"
 
 
 def calcular_proxima_fecha_sesion(fecha_hora_str: str, referencia_iso: str = "") -> datetime | None:
@@ -166,8 +176,8 @@ def notificar_usuario(
 def revisar_y_enviar_recordatorios():
     """
     Revisa todas las asesorías confirmadas y envía recordatorios:
-    - 24 horas antes (ventana entre 23h y 24h)
-    - 1 hora antes (ventana entre 15min y 60min)
+    - 24 horas antes (ventana entre 1.5h y 24h)
+    - 1 hora antes (ventana entre 6min y 60min)
     """
     ahora = datetime.now(TZ_MX)
     confirmadas = db.collection("bookings").where("estado", "==", "confirmada").get()
@@ -203,6 +213,8 @@ def revisar_y_enviar_recordatorios():
         folio = data.get("folio") or f"UNI-{doc.id[:6].upper()}"
         materia = data.get("subject_name") or data.get("subject_id") or "Asesoría"
         horario_txt = data.get("fecha_hora", "")
+        _, enlace_meet = construir_datos_videollamada(doc.id, materia)
+        enlace_sala = data.get("enlace_videollamada") or enlace_meet
 
         # 1) Recordatorio 1 día antes (24 horas)
         if 1.5 < horas_restantes <= 24.0 and not data.get("recordatorio_24h_enviado"):
@@ -211,7 +223,7 @@ def revisar_y_enviar_recordatorios():
                 data,
                 campo_flag="recordatorio_24h_enviado",
                 titulo=f"Recordatorio: Asesoría mañana ({folio})",
-                mensaje=f"Tu asesoría virtual de {materia} está programada para mañana ({horario_txt}).",
+                mensaje=f"Tu asesoría virtual de {materia} está programada para mañana ({horario_txt}). Enlace de sala: {enlace_sala}",
             )
 
         # 2) Recordatorio 1 hora antes
@@ -221,7 +233,7 @@ def revisar_y_enviar_recordatorios():
                 data,
                 campo_flag="recordatorio_1h_enviado",
                 titulo=f"¡Tu asesoría empieza en menos de 1 hora! ({folio})",
-                mensaje=f"Prepárate para tu sesión virtual de {materia} hoy a las {horario_txt}.",
+                mensaje=f"Prepárate para tu sesión virtual de {materia} hoy ({horario_txt}). Entra aquí: {enlace_sala}",
             )
 
 
@@ -576,13 +588,18 @@ def gestionar_booking(
 
     ahora_iso = datetime.now(timezone.utc).isoformat()
     proxima_sesion = calcular_proxima_fecha_sesion(booking_data.get("fecha_hora", ""), ahora_iso)
+    materia = booking_data.get("subject_name") or booking_data.get("subject_id") or "la materia"
+    nombre_sala, enlace_meet = construir_datos_videollamada(payload.booking_id, materia)
 
     update_fields = {
         "estado": payload.estado,
         "respondido_en": ahora_iso,
     }
-    if payload.estado == "confirmada" and proxima_sesion:
-        update_fields["fecha_sesion_iso"] = proxima_sesion.isoformat()
+    if payload.estado == "confirmada":
+        if proxima_sesion:
+            update_fields["fecha_sesion_iso"] = proxima_sesion.isoformat()
+        update_fields["sala_videollamada"] = nombre_sala
+        update_fields["enlace_videollamada"] = enlace_meet
 
     booking_ref.update(update_fields)
 
@@ -591,7 +608,6 @@ def gestionar_booking(
         est_snap = db.collection("profiles").document(estudiante_id).get()
         est_data = est_snap.to_dict() if est_snap.exists else {}
         folio = booking_data.get("folio") or f"UNI-{payload.booking_id[:6].upper()}"
-        materia = booking_data.get("subject_name") or booking_data.get("subject_id") or "la materia"
         es_confirmada = payload.estado == "confirmada"
 
         notificar_usuario(
@@ -599,7 +615,11 @@ def gestionar_booking(
             user_id=estudiante_id,
             email=est_data.get("email", ""),
             titulo=f"Asesoría confirmada ({folio})" if es_confirmada else f"Asesoría rechazada ({folio})",
-            mensaje=f"Tu solicitud de asesoría de {materia} ha sido {payload.estado} por el tutor.",
+            mensaje=(
+                f"Tu solicitud de asesoría de {materia} ha sido confirmada por el tutor. Sala virtual: {enlace_meet}"
+                if es_confirmada
+                else f"Tu solicitud de asesoría de {materia} ha sido rechazada por el tutor."
+            ),
             tipo="booking_status",
             ruta_destino="/?view=asesorias",
         )
@@ -608,4 +628,6 @@ def gestionar_booking(
         "ok": True,
         "booking_id": payload.booking_id,
         "estado": payload.estado,
+        "sala_videollamada": nombre_sala if payload.estado == "confirmada" else "",
+        "enlace_videollamada": enlace_meet if payload.estado == "confirmada" else "",
     }
