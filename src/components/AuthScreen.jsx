@@ -1,16 +1,27 @@
-import { useState } from 'react';
-import { CheckCircle2, GraduationCap, AlertCircle, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  GraduationCap,
+  AlertCircle,
+  ShieldCheck,
+  MailCheck,
+  RefreshCw,
+  LogOut,
+} from 'lucide-react';
 import {
   registerUser,
   loginUser,
   loginAdmin,
+  resendCurrentUserVerification,
+  checkCurrentUserVerified,
+  logout,
   validateMatricula,
   validatePassword,
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_ADMIN_PASSWORD,
 } from '../lib/auth';
 
-function AuthScreen({ careers, onAuthSuccess }) {
+function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'admin'
   const [name, setName] = useState('');
   const [matricula, setMatricula] = useState('');
@@ -21,6 +32,45 @@ function AuthScreen({ careers, onAuthSuccess }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [matriculaTouched, setMatriculaTouched] = useState(false);
+
+  // Estados para verificación de correo pendiente
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState(initialVerificationEmail);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [resendMessage, setResendMessage] = useState('');
+  const [resendError, setResendError] = useState('');
+
+  useEffect(() => {
+    if (initialVerificationEmail) {
+      setPendingVerificationEmail(initialVerificationEmail);
+    }
+  }, [initialVerificationEmail]);
+
+  // Detectar automáticamente cuando el estudiante confirma el enlace en su correo
+  useEffect(() => {
+    if (!pendingVerificationEmail) return;
+
+    let active = true;
+    const verifyStatus = async () => {
+      try {
+        const verifiedSession = await checkCurrentUserVerified();
+        if (active && verifiedSession) {
+          onAuthSuccess(verifiedSession);
+        }
+      } catch {
+        // Ignorar errores temporales de red
+      }
+    };
+
+    const interval = setInterval(verifyStatus, 3000);
+    window.addEventListener('focus', verifyStatus);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener('focus', verifyStatus);
+    };
+  }, [pendingVerificationEmail, onAuthSuccess]);
 
   const matriculaError = matriculaTouched
     ? validateMatricula(matricula, mode === 'register' ? career : undefined)
@@ -39,6 +89,9 @@ function AuthScreen({ careers, onAuthSuccess }) {
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
+    setPendingVerificationEmail('');
+    setResendMessage('');
+    setResendError('');
     resetFields();
   };
 
@@ -51,6 +104,8 @@ function AuthScreen({ careers, onAuthSuccess }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setResendMessage('');
+    setResendError('');
     setLoading(true);
 
     try {
@@ -60,24 +115,162 @@ function AuthScreen({ careers, onAuthSuccess }) {
         if (password !== confirmPassword) {
           throw new Error('Las contraseñas no coinciden.');
         }
-        const session = await registerUser({ name, matricula, career, email, password });
-        onAuthSuccess(session);
+        const result = await registerUser({ name, matricula, career, email, password });
+        if (result?.requiresVerification) {
+          setPendingVerificationEmail(result.email || email.trim());
+          return;
+        }
+        onAuthSuccess(result);
       } else if (mode === 'admin') {
         const session = await loginAdmin({ email, password });
         onAuthSuccess(session);
       } else {
-        const session = await loginUser({ email, password });
-        onAuthSuccess(session);
+        const result = await loginUser({ email, password });
+        if (result?.requiresVerification) {
+          setPendingVerificationEmail(result.email || email.trim());
+          return;
+        }
+        onAuthSuccess(result);
       }
     } catch (err) {
+      if (err.code === 'auth/email-not-verified') {
+        setPendingVerificationEmail(err.email || email.trim());
+        return;
+      }
       setError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleManualCheck = async () => {
+    setCheckingNow(true);
+    setResendError('');
+    setResendMessage('');
+    try {
+      const verifiedSession = await checkCurrentUserVerified();
+      if (verifiedSession) {
+        onAuthSuccess(verifiedSession);
+      } else {
+        setResendError(
+          'Aún no detectamos la confirmación. Abre tu correo en Gmail, haz clic en el enlace y vuelve a presionar el botón.'
+        );
+      }
+    } catch (err) {
+      setResendError(err.message || 'No se pudo comprobar el estado.');
+    } finally {
+      setCheckingNow(false);
+    }
+  };
+
+  const handleResendEmail = async () => {
+    setResendLoading(true);
+    setResendMessage('');
+    setResendError('');
+    try {
+      await resendCurrentUserVerification();
+      setResendMessage('¡Enlace reenviado! Revisa tu bandeja de entrada o la carpeta de Spam.');
+    } catch (err) {
+      if (err.code === 'auth/too-many-requests') {
+        setResendError('Ya enviaste varios correos seguidos. Espera unos minutos e intenta de nuevo.');
+      } else {
+        setResendError(err.message || 'No se pudo reenviar el correo de verificación.');
+      }
+    } finally {
+      setResendLoading(false);
+    }
+  };
+
+  const handleCancelAndLogout = async () => {
+    await logout().catch(() => {});
+    setPendingVerificationEmail('');
+    setResendMessage('');
+    setResendError('');
+    resetFields();
+    setMode('login');
+  };
+
+  // Pantalla fija cuando la cuenta requiere verificar correo
+  if (pendingVerificationEmail) {
+    return (
+      <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
+        <div className="w-full max-w-md">
+          <div className="flex items-center justify-center gap-2 mb-8">
+            <CheckCircle2 className="w-7 h-7 text-blue-500" />
+            <span className="text-2xl font-bold text-white tracking-wide">UniTutor</span>
+          </div>
+
+          <div className="bg-[#151E32] border border-blue-500/30 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+            <div className="w-16 h-16 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center mx-auto text-blue-400">
+              <MailCheck className="w-8 h-8" />
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-2xl font-extrabold text-white">Verifica tu cuenta</h2>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Enviamos un enlace de verificación a{' '}
+                <span className="font-bold text-blue-400 break-all">{pendingVerificationEmail}</span>.
+              </p>
+              <p className="text-xs text-slate-400">
+                Abre tu correo en Gmail, haz clic en el enlace para activar tu cuenta y entrarás automáticamente a UniTutor.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 text-xs text-blue-300 bg-blue-500/10 border border-blue-500/20 rounded-xl py-2.5 px-3">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>Esperando confirmación de tu correo...</span>
+            </div>
+
+            {resendMessage && (
+              <div className="flex items-start gap-2 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs rounded-xl p-3 text-left">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{resendMessage}</span>
+              </div>
+            )}
+
+            {resendError && (
+              <div className="flex items-start gap-2 bg-red-500/10 border border-red-500/30 text-red-400 text-xs rounded-xl p-3 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{resendError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-2">
+              <button
+                type="button"
+                disabled={checkingNow}
+                onClick={handleManualCheck}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl transition-all shadow-lg shadow-emerald-600/20"
+              >
+                {checkingNow ? 'Verificando...' : 'Ya verifiqué mi correo • Entrar ahora'}
+              </button>
+
+              <button
+                type="button"
+                disabled={resendLoading}
+                onClick={handleResendEmail}
+                className="w-full inline-flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold py-2.5 rounded-xl border border-slate-700 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${resendLoading ? 'animate-spin' : ''}`} />
+                {resendLoading ? 'Reenviando...' : 'Reenviar correo de verificación'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCancelAndLogout}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-red-400 pt-1 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Usar otro correo / Cerrar sesión
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-12">
+    <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
       <div className="w-full max-w-md">
         <div className="flex items-center justify-center gap-2 mb-8">
           <CheckCircle2 className="w-7 h-7 text-blue-500" />
@@ -89,7 +282,7 @@ function AuthScreen({ careers, onAuthSuccess }) {
           )}
         </div>
 
-        <div className="bg-[#151E32] border border-slate-800 rounded-3xl p-8 shadow-xl">
+        <div className="bg-[#151E32] border border-slate-800 rounded-3xl p-5 sm:p-8 shadow-xl">
           <div className="flex bg-slate-900/60 rounded-xl p-1 mb-8 gap-1">
             <button
               type="button"
@@ -220,7 +413,7 @@ function AuthScreen({ careers, onAuthSuccess }) {
 
             <div>
               <label htmlFor="email" className="block text-sm font-medium text-slate-300 mb-1.5">
-                {mode === 'admin' ? 'Correo de administrador' : 'Correo institucional'}
+                {mode === 'admin' ? 'Correo de administrador' : 'Correo institucional o Gmail'}
               </label>
               <input
                 id="email"
@@ -231,7 +424,7 @@ function AuthScreen({ careers, onAuthSuccess }) {
                 enterKeyHint="next"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={mode === 'admin' ? DEFAULT_ADMIN_EMAIL : 'tu.nombre@utom.edu.mx'}
+                placeholder={mode === 'admin' ? DEFAULT_ADMIN_EMAIL : 'tu.correo@gmail.com'}
                 className="w-full bg-slate-800/60 border border-slate-700 rounded-xl px-4 py-2.5 text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 transition-colors"
                 required
               />

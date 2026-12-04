@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import firebase_admin
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel
+import stripe
 
 try:
     from dotenv import load_dotenv
@@ -34,6 +35,7 @@ db = firestore.client()
 APP_URL = os.getenv("APP_URL", "http://localhost:5173")
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASS = os.getenv("SMTP_PASS", "")
+stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
 TZ_MX = ZoneInfo("America/Mexico_City")
 
 DIAS_MAP = {
@@ -238,7 +240,6 @@ def revisar_y_enviar_recordatorios():
 
 
 def _disparar_recordatorio_doble(doc_ref, booking_data: dict, campo_flag: str, titulo: str, mensaje: str):
-    # Marcar primero como enviado para evitar duplicados
     doc_ref.update({campo_flag: True})
 
     estudiante_id = booking_data.get("estudiante_id", "")
@@ -266,7 +267,7 @@ async def _loop_recordatorios():
             await asyncio.to_thread(revisar_y_enviar_recordatorios)
         except Exception as exc:
             print(f"Error en ciclo de recordatorios: {exc}")
-        await asyncio.sleep(120)  # Revisa cada 2 minutos
+        await asyncio.sleep(120)
 
 
 @asynccontextmanager
@@ -276,13 +277,15 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-app = FastAPI(title="UniTutor API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="UniTutor API", version="1.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://unitutor-3a6af.web.app",
+        "https://unitutor-3a6af.firebaseapp.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -300,6 +303,10 @@ def verificar_token(authorization: str = Header(...)):
         raise HTTPException(status_code=401, detail="Token inválido o expirado")
 
 
+# ==========================================
+# ESQUEMAS PYDANTIC
+# ==========================================
+
 class GestionSolicitudSchema(BaseModel):
     solicitud_id: str
     estado: str
@@ -316,6 +323,7 @@ class CrearBookingSchema(BaseModel):
     subject_name: str = ""
     fecha_hora: str
     modalidad: str = "Virtual"
+    tarifa_tutor: float = 0.0
 
 
 class GestionarBookingSchema(BaseModel):
@@ -323,9 +331,44 @@ class GestionarBookingSchema(BaseModel):
     estado: str
 
 
+class CheckoutRequest(BaseModel):
+    booking_id: str
+    materia: str
+    tutor_nombre: str
+    estudiante_email: str
+    monto_tutor: float
+    comision_plataforma: float
+    monto_total: float
+    modo: str = "stripe"  # "stripe" o "simulated"
+
+
+class AsistenciaRequest(BaseModel):
+    booking_id: str
+    rol: str  # "tutor" o "estudiante"
+
+
+class EvidenciaRequest(BaseModel):
+    booking_id: str
+    tipo_evidencia: str  # "sesion_completada" o "inasistencia_estudiante"
+    captura_base64: str
+    notas: str = ""
+
+
+class LiberarPagoRequest(BaseModel):
+    booking_id: str
+
+
+# ==========================================
+# ENDPOINTS GENERALES Y DE TUTORES
+# ==========================================
+
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "project": "unitutor-3a6af"}
+    return {
+        "status": "ok",
+        "project": "unitutor-3a6af",
+        "stripe_configured": bool(stripe.api_key),
+    }
 
 
 @app.post("/api/solicitudes/notificar-admin")
@@ -405,6 +448,7 @@ def gestionar_solicitud(
     materia = sol_data.get("materia_principal", "")
     calificacion = float(sol_data.get("calificacion_materia") or 9.5)
     descripcion = sol_data.get("descripcion") or "Tutor académico par en UTOM."
+    tarifa_hora = float(sol_data.get("tarifa_hora") or 80.0)
 
     dias_disp = sol_data.get("dias_disponibles") or ["Lunes", "Miércoles", "Viernes"]
     horas_disp = sol_data.get("horarios_disponibles") or [
@@ -448,6 +492,7 @@ def gestionar_solicitud(
                     "reviews": 1,
                     "image": avatar_url,
                     "description": descripcion,
+                    "tarifa_hora": tarifa_hora,
                     "subjects": firestore.ArrayUnion([materia]) if materia else [],
                     "days": firestore.ArrayUnion(dias_disp),
                     "hours": firestore.ArrayUnion(horas_disp),
@@ -487,6 +532,10 @@ def gestionar_solicitud(
     }
 
 
+# ==========================================
+# ENDPOINTS DE ASESORÍAS (BOOKINGS)
+# ==========================================
+
 @app.post("/api/bookings")
 def crear_booking(
     payload: CrearBookingSchema,
@@ -503,9 +552,12 @@ def crear_booking(
 
     tutor_doc = db.collection("tutors").document(payload.tutor_id).get()
     if tutor_doc.exists:
-        tutor_uid = tutor_doc.to_dict().get("uid") or payload.tutor_id
+        tutor_data = tutor_doc.to_dict()
+        tutor_uid = tutor_data.get("uid") or payload.tutor_id
+        tarifa_base = float(payload.tarifa_tutor or tutor_data.get("tarifa_hora", 80.0))
     else:
         tutor_uid = payload.tutor_id
+        tarifa_base = float(payload.tarifa_tutor or 80.0)
 
     if estudiante_id == tutor_uid:
         raise HTTPException(
@@ -529,6 +581,10 @@ def crear_booking(
     estudiante_matricula = est_data.get("matricula", "")
     materia_nombre = payload.subject_name.strip() or payload.subject_id
 
+    comision = round(tarifa_base * 0.10, 2)
+    total_mxn = round(tarifa_base + comision, 2)
+    estado_pago_inicial = "gratuito" if tarifa_base <= 0 else "pendiente_pago"
+
     ahora_iso = datetime.now(timezone.utc).isoformat()
     proxima_sesion = calcular_proxima_fecha_sesion(payload.fecha_hora, ahora_iso)
 
@@ -543,26 +599,43 @@ def crear_booking(
         "fecha_sesion_iso": proxima_sesion.isoformat() if proxima_sesion else "",
         "modalidad": "Virtual",
         "estado": "pendiente",
+        "estado_pago": estado_pago_inicial,
+        "monto_tutor": tarifa_base,
+        "comision_plataforma": comision,
+        "monto_total": total_mxn,
+        "tutor_entro_sala": False,
+        "estudiante_entro_sala": False,
         "recordatorio_24h_enviado": False,
         "recordatorio_1h_enviado": False,
         "created_at": ahora_iso,
     })
 
     folio = f"UNI-{ref.id[:6].upper()}"
+    ref.update({"folio": folio})
 
-    tutor_profile_snap = db.collection("profiles").document(tutor_uid).get()
-    tutor_profile = tutor_profile_snap.to_dict() if tutor_profile_snap.exists else {}
-    notificar_usuario(
-        background_tasks=background_tasks,
-        user_id=tutor_uid,
-        email=tutor_profile.get("email", ""),
-        titulo=f"Nueva asesoría solicitada ({folio})",
-        mensaje=f"{estudiante_nombre} agendó una asesoría contigo de {materia_nombre} ({payload.fecha_hora}).",
-        tipo="booking_new",
-        ruta_destino="/?view=asesorias",
-    )
+    # Si es gratuita, notificamos al tutor de inmediato; si es de pago, se notifica al completar el checkout
+    if estado_pago_inicial == "gratuito":
+        tutor_profile_snap = db.collection("profiles").document(tutor_uid).get()
+        tutor_profile = tutor_profile_snap.to_dict() if tutor_profile_snap.exists else {}
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=tutor_uid,
+            email=tutor_profile.get("email", ""),
+            titulo=f"Nueva asesoría solicitada ({folio})",
+            mensaje=f"{estudiante_nombre} agendó una asesoría contigo de {materia_nombre} ({payload.fecha_hora}).",
+            tipo="booking_new",
+            ruta_destino="/?view=asesorias",
+        )
 
-    return {"ok": True, "booking_id": ref.id, "folio": folio}
+    return {
+        "ok": True,
+        "booking_id": ref.id,
+        "folio": folio,
+        "estado_pago": estado_pago_inicial,
+        "monto_tutor": tarifa_base,
+        "comision_plataforma": comision,
+        "monto_total": total_mxn,
+    }
 
 
 @app.post("/api/bookings/gestionar")
@@ -600,6 +673,9 @@ def gestionar_booking(
             update_fields["fecha_sesion_iso"] = proxima_sesion.isoformat()
         update_fields["sala_videollamada"] = nombre_sala
         update_fields["enlace_videollamada"] = enlace_meet
+    elif payload.estado == "rechazada" and booking_data.get("estado_pago") == "retenido_garantia":
+        # Si el tutor rechaza una cita ya pagada, el dinero retenido se reembolsa al estudiante
+        update_fields["estado_pago"] = "reembolsado"
 
     booking_ref.update(update_fields)
 
@@ -618,7 +694,7 @@ def gestionar_booking(
             mensaje=(
                 f"Tu solicitud de asesoría de {materia} ha sido confirmada por el tutor. Sala virtual: {enlace_meet}"
                 if es_confirmada
-                else f"Tu solicitud de asesoría de {materia} ha sido rechazada por el tutor."
+                else f"Tu solicitud de asesoría de {materia} ha sido rechazada por el tutor. Si realizaste un pago en garantía, ha sido reembolsado."
             ),
             tipo="booking_status",
             ruta_destino="/?view=asesorias",
@@ -630,4 +706,296 @@ def gestionar_booking(
         "estado": payload.estado,
         "sala_videollamada": nombre_sala if payload.estado == "confirmada" else "",
         "enlace_videollamada": enlace_meet if payload.estado == "confirmada" else "",
+    }
+
+
+# ==========================================
+# PASARELA DE PAGOS EN GARANTÍA (ESCROW) Y EVIDENCIA
+# ==========================================
+
+@app.post("/api/payments/create-checkout")
+def crear_checkout_escrow(
+    data: CheckoutRequest,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verificar_token),
+):
+    booking_ref = db.collection("bookings").document(data.booking_id)
+    booking_snap = booking_ref.get()
+    if not booking_snap.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking_data = booking_snap.to_dict()
+    if booking_data.get("estudiante_id") != user["uid"]:
+        raise HTTPException(status_code=403, detail="No autorizado para pagar esta reserva")
+
+    # Modo simulado interno o respaldo si no hay clave de Stripe
+    if data.modo == "simulated" or not stripe.api_key:
+        folio_pago = f"ESCROW-{int(datetime.now(timezone.utc).timestamp())}"
+        booking_ref.update({
+            "estado_pago": "retenido_garantia",
+            "referencia_pago": folio_pago,
+            "monto_tutor": data.monto_tutor,
+            "comision_plataforma": data.comision_plataforma,
+            "monto_total": data.monto_total,
+            "pagado_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+        tutor_uid = booking_data.get("tutor_id", "")
+        tutor_snap = db.collection("profiles").document(tutor_uid).get()
+        tutor_prof = tutor_snap.to_dict() if tutor_snap.exists else {}
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=tutor_uid,
+            email=tutor_prof.get("email", ""),
+            titulo=f"Nueva asesoría pagada en garantía ({booking_data.get('folio', '')})",
+            mensaje=f"{booking_data.get('estudiante_nombre', 'Un estudiante')} pagó ${data.monto_total:.2f} MXN en garantía para {data.materia} ({booking_data.get('fecha_hora', '')}).",
+            tipo="booking_new",
+            ruta_destino="/?view=asesorias",
+        )
+
+        return {"status": "retenido_garantia", "folio": folio_pago}
+
+    # Modo Stripe Checkout (Entorno de pruebas)
+    try:
+        session = stripe.checkout.Session.create(
+            payment_method_types=["card"],
+            customer_email=data.estudiante_email or user.get("email"),
+            line_items=[
+                {
+                    "price_data": {
+                        "currency": "mxn",
+                        "product_data": {
+                            "name": f"Asesoría UniTutor: {data.materia}",
+                            "description": f"Tutor: {data.tutor_nombre} · Pago protegido en garantía hasta finalizar la sesión",
+                        },
+                        "unit_amount": int(round(data.monto_total * 100)),
+                    },
+                    "quantity": 1,
+                }
+            ],
+            mode="payment",
+            success_url=f"{APP_URL}/?payment_status=success&booking_id={data.booking_id}&session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{APP_URL}/?payment_status=cancelled&booking_id={data.booking_id}",
+            metadata={
+                "booking_id": data.booking_id,
+                "monto_tutor": str(data.monto_tutor),
+            },
+        )
+        booking_ref.update({
+            "stripe_session_id": session.id,
+            "monto_tutor": data.monto_tutor,
+            "comision_plataforma": data.comision_plataforma,
+            "monto_total": data.monto_total,
+        })
+        return {"checkout_url": session.url, "session_id": session.id}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Error al crear sesión de Stripe: {str(exc)}")
+
+
+@app.get("/api/payments/verify-stripe")
+def verificar_pago_stripe(
+    booking_id: str,
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verificar_token),
+):
+    if not stripe.api_key:
+        raise HTTPException(status_code=400, detail="STRIPE_SECRET_KEY no configurada en el servidor")
+
+    booking_ref = db.collection("bookings").document(booking_id)
+    booking_snap = booking_ref.get()
+    if not booking_snap.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking_data = booking_snap.to_dict()
+    try:
+        session = stripe.checkout.Session.retrieve(session_id)
+        if session.payment_status == "paid":
+            ya_estaba_pagado = booking_data.get("estado_pago") == "retenido_garantia"
+            booking_ref.update({
+                "estado_pago": "retenido_garantia",
+                "referencia_pago": session.payment_intent or session.id,
+                "pagado_at": datetime.now(timezone.utc).isoformat(),
+            })
+
+            if not ya_estaba_pagado:
+                tutor_uid = booking_data.get("tutor_id", "")
+                tutor_snap = db.collection("profiles").document(tutor_uid).get()
+                tutor_prof = tutor_snap.to_dict() if tutor_snap.exists else {}
+                notificar_usuario(
+                    background_tasks=background_tasks,
+                    user_id=tutor_uid,
+                    email=tutor_prof.get("email", ""),
+                    titulo=f"Nueva asesoría pagada en garantía ({booking_data.get('folio', '')})",
+                    mensaje=f"{booking_data.get('estudiante_nombre', 'Un estudiante')} completó el pago en garantía para {booking_data.get('subject_name', 'la materia')} ({booking_data.get('fecha_hora', '')}).",
+                    tipo="booking_new",
+                    ruta_destino="/?view=asesorias",
+                )
+
+            return {"status": "retenido_garantia", "referencia": session.id}
+        return {"status": session.payment_status}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/bookings/asistencia")
+def registrar_asistencia_sala(
+    data: AsistenciaRequest,
+    user: dict = Depends(verificar_token),
+):
+    booking_ref = db.collection("bookings").document(data.booking_id)
+    doc = booking_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking = doc.to_dict()
+    if user["uid"] not in (booking.get("tutor_id"), booking.get("estudiante_id")):
+        raise HTTPException(status_code=403, detail="No perteneces a esta asesoría")
+
+    ahora = datetime.now(timezone.utc).isoformat()
+    es_tutor = data.rol == "tutor" or user["uid"] == booking.get("tutor_id")
+    campo_tiempo = "asistencia_tutor_at" if es_tutor else "asistencia_estudiante_at"
+    campo_flag = "tutor_entro_sala" if es_tutor else "estudiante_entro_sala"
+
+    update_data = {campo_flag: True}
+    if not booking.get(campo_tiempo):
+        update_data[campo_tiempo] = ahora
+
+    booking_ref.update(update_data)
+    return {"ok": True, "rol": "tutor" if es_tutor else "estudiante", "timestamp": ahora}
+
+
+@app.post("/api/bookings/evidencia")
+def subir_evidencia_sesion(
+    data: EvidenciaRequest,
+    user: dict = Depends(verificar_token),
+):
+    if data.tipo_evidencia not in ("sesion_completada", "inasistencia_estudiante"):
+        raise HTTPException(status_code=400, detail="Tipo de evidencia no válido")
+
+    booking_ref = db.collection("bookings").document(data.booking_id)
+    doc = booking_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking = doc.to_dict()
+    if booking.get("tutor_id") != user["uid"]:
+        raise HTTPException(status_code=403, detail="Solo el tutor puede adjuntar evidencia de cierre")
+
+    booking_ref.update({
+        "evidencia_captura": data.captura_base64,
+        "evidencia_tipo": data.tipo_evidencia,
+        "evidencia_notas": data.notas.strip(),
+        "evidencia_subida_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"ok": True, "mensaje": "Evidencia guardada correctamente"}
+
+
+@app.post("/api/bookings/liberar-pago")
+def liberar_pago_tutor(
+    data: LiberarPagoRequest,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verificar_token),
+):
+    booking_ref = db.collection("bookings").document(data.booking_id)
+    doc = booking_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking = doc.to_dict()
+    if booking.get("tutor_id") != user["uid"]:
+        raise HTTPException(status_code=403, detail="No tienes permiso para liberar este pago")
+
+    if booking.get("estado_pago") != "retenido_garantia":
+        raise HTTPException(status_code=400, detail="El pago no se encuentra retenido en garantía")
+
+    # Validar que ya haya llegado la hora de término de la sesión (inicio + 60 min)
+    fecha_sesion_iso = booking.get("fecha_sesion_iso")
+    if fecha_sesion_iso:
+        try:
+            inicio_sesion = datetime.fromisoformat(fecha_sesion_iso).astimezone(TZ_MX)
+            fin_sesion = inicio_sesion + timedelta(hours=1)
+            if datetime.now(TZ_MX) < fin_sesion:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El pago retenido solo puede liberarse al finalizar la hora de terminación de la asesoría.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    tiene_evidencia = bool(booking.get("evidencia_captura"))
+    asistencia_ambos = bool(booking.get("tutor_entro_sala") and booking.get("estudiante_entro_sala"))
+
+    if not tiene_evidencia and not asistencia_ambos:
+        raise HTTPException(
+            status_code=400,
+            detail="Debes adjuntar evidencia de la sesión o de inasistencia del alumno antes de liberar el cobro.",
+        )
+
+    es_no_show = booking.get("evidencia_tipo") == "inasistencia_estudiante"
+    nuevo_estado = "inasistencia_alumno" if es_no_show else "completada"
+    monto_tutor = float(booking.get("monto_tutor", 0))
+
+    booking_ref.update({
+        "estado": nuevo_estado,
+        "estado_pago": "liberado_tutor",
+        "pago_liberado_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    estudiante_id = booking.get("estudiante_id", "")
+    if estudiante_id:
+        est_snap = db.collection("profiles").document(estudiante_id).get()
+        est_data = est_snap.to_dict() if est_snap.exists else {}
+        folio = booking.get("folio") or f"UNI-{data.booking_id[:6].upper()}"
+        notificar_usuario(
+            background_tasks=background_tasks,
+            user_id=estudiante_id,
+            email=est_data.get("email", ""),
+            titulo=f"Asesoría finalizada y pago liberado ({folio})",
+            mensaje=(
+                f"Se registró inasistencia con evidencia en tu asesoría {folio}, por lo que el pago en garantía fue liberado al tutor."
+                if es_no_show
+                else f"Tu asesoría {folio} concluyó con éxito y el pago en garantía ha sido liberado al tutor."
+            ),
+            tipo="payment_released",
+            ruta_destino="/?view=asesorias",
+        )
+
+    return {
+        "ok": True,
+        "estado": nuevo_estado,
+        "estado_pago": "liberado_tutor",
+        "monto_liberado": monto_tutor,
+    }
+
+
+@app.get("/api/tutors/{tutor_id}/wallet")
+def obtener_wallet_tutor(
+    tutor_id: str,
+    user: dict = Depends(verificar_token),
+):
+    if user["uid"] != tutor_id:
+        raise HTTPException(status_code=403, detail="No autorizado para consultar este saldo")
+
+    docs = db.collection("bookings").where("tutor_id", "==", tutor_id).get()
+    retenido = 0.0
+    disponible = 0.0
+    sesiones_liquidadas = 0
+
+    for d in docs:
+        b = d.to_dict()
+        monto = float(b.get("monto_tutor", 0))
+        estado_pago = b.get("estado_pago")
+        if estado_pago == "retenido_garantia":
+            retenido += monto
+        elif estado_pago == "liberado_tutor":
+            disponible += monto
+            sesiones_liquidadas += 1
+
+    return {
+        "saldo_retenido": round(retenido, 2),
+        "saldo_disponible": round(disponible, 2),
+        "sesiones_liquidadas": sesiones_liquidadas,
     }

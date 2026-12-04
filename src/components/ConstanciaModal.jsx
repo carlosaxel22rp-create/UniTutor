@@ -74,19 +74,19 @@ function ConstanciaModal({ tutor, onClose }) {
       ref={dialogRef}
       {...{ closedby: 'any' }}
       aria-labelledby="constancia-dialog-title"
-      className="m-auto w-full max-w-3xl bg-[#151E32] text-slate-200 border border-slate-700 rounded-3xl p-0 shadow-2xl overflow-hidden"
+      className="m-auto w-full max-w-[min(48rem,calc(100%-1.5rem))] bg-[#151E32] text-slate-200 border border-slate-700 rounded-3xl p-0 shadow-2xl overflow-hidden"
     >
       {/* Encabezado del Modal */}
-      <div className="flex items-center justify-between px-6 py-4 bg-[#0F172A] border-b border-slate-800">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+      <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 bg-[#0F172A] border-b border-slate-800">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="hidden sm:flex w-10 h-10 shrink-0 rounded-xl bg-emerald-500/15 border border-emerald-500/30 items-center justify-center text-emerald-400">
             <FileCheck2 className="w-5 h-5" />
           </div>
-          <div>
-            <h2 id="constancia-dialog-title" className="text-lg font-bold text-white">
+          <div className="min-w-0">
+            <h2 id="constancia-dialog-title" className="text-base sm:text-lg font-bold text-white">
               Constancia de Estudios con Promedio
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-400 truncate">
               Documento de respaldo académico de {tutor.name}
             </p>
           </div>
@@ -95,7 +95,7 @@ function ConstanciaModal({ tutor, onClose }) {
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
-          className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
+          className="shrink-0 p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
           aria-label="Cerrar ventana"
         >
           <X className="w-5 h-5" />
@@ -103,7 +103,7 @@ function ConstanciaModal({ tutor, onClose }) {
       </div>
 
       {/* Cuerpo del Modal */}
-      <div className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
+      <div className="p-4 sm:p-6 space-y-5 sm:space-y-6 max-h-[75dvh] sm:max-h-[80vh] overflow-y-auto">
         {/* Resumen de Credibilidad */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
           <div className="flex items-center gap-3">
@@ -143,7 +143,7 @@ function ConstanciaModal({ tutor, onClose }) {
         {docUrl ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/60 border border-slate-700 rounded-xl px-4 py-3">
-              <span className="text-xs font-medium text-slate-300 truncate">{docName}</span>
+              <span className="text-xs font-medium text-slate-300 truncate min-w-0">{docName}</span>
               <div className="flex items-center gap-2">
                 <a
                   href={docUrl}
@@ -170,11 +170,11 @@ function ConstanciaModal({ tutor, onClose }) {
                 <img
                   src={docUrl}
                   alt={`Constancia de estudios de ${tutor.name}`}
-                  className="max-h-[460px] w-auto rounded-xl object-contain"
+                  className="max-h-[55dvh] sm:max-h-[460px] w-auto max-w-full rounded-xl object-contain"
                 />
               </div>
             ) : isPdf ? (
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden h-[460px]">
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden h-[60dvh] sm:h-[460px]">
                 <iframe
                   src={docUrl}
                   title={`Constancia de estudios de ${tutor.name}`}
@@ -200,13 +200,13 @@ function ConstanciaModal({ tutor, onClose }) {
           </div>
         ) : (
           /* Constancia institucional digital generada para tutores titulares del catálogo */
-          <div className="bg-white text-slate-900 rounded-2xl p-6 sm:p-8 border border-slate-300 shadow-inner space-y-6">
+          <div className="bg-white text-slate-900 rounded-2xl p-4 sm:p-8 border border-slate-300 shadow-inner space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-2 border-slate-200 pb-4">
               <div>
                 <p className="text-xs font-bold uppercase tracking-widest text-blue-700">
                   Universidad Tecnológica • Control Escolar
                 </p>
-                <h3 className="text-xl font-black text-slate-900 mt-0.5">
+                <h3 className="text-lg sm:text-xl font-black text-slate-900 mt-0.5">
                   CONSTANCIA DE ESTUDIOS CON PROMEDIO
                 </h3>
               </div>
@@ -250,7 +250,7 @@ function ConstanciaModal({ tutor, onClose }) {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
+            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs text-slate-500">
               <span>Validado en plataforma UniTutor</span>
               <span className="font-mono font-semibold text-emerald-700">SELLO DIGITAL VERIFICADO</span>
             </div>

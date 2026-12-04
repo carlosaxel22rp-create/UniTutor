@@ -328,16 +328,51 @@ function AdminDashboard() {
   const activeSubject = selectedSubject || currentSubjects[0] || null;
   const activeSubjectTutors = activeSubject ? getTutorsForSubject(activeSubject) : [];
 
+  const filteredProfiles = profilesList.filter((p) => {
+    if (!directorySearch.trim()) return true;
+    const q = directorySearch.toLowerCase();
+    return (
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.matricula || '').toLowerCase().includes(q) ||
+      (p.email || '').toLowerCase().includes(q)
+    );
+  });
+
+  const renderSolicitudesBadges = (profileId) => {
+    const studentSolicitudes = solicitudes.filter((s) => s.estudiante_id === profileId);
+    if (studentSolicitudes.length === 0) {
+      return <span className="text-xs text-slate-500">Sin postulaciones</span>;
+    }
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {studentSolicitudes.map((sol) => (
+          <span
+            key={sol.id}
+            className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${
+              sol.estado === 'aprobado'
+                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                : sol.estado === 'rechazado'
+                ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+            }`}
+          >
+            {sol.materia_principal} ({sol.estado || 'pendiente'})
+          </span>
+        ))}
+      </div>
+    );
+  };
+
   return (
-    <div className="animate-fade-in space-y-8">
+    <div className="animate-fade-in space-y-6 sm:space-y-8">
       {/* Encabezado de Administrador */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-[#151E32] to-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-[#151E32] to-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl p-5 sm:p-6 md:p-8">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/10 border border-orange-500/30 text-orange-400 text-xs font-semibold mb-3">
             <ShieldCheck className="w-4 h-4" />
             Panel de Control Administrativo
           </div>
-          <h1 className="text-3xl md:text-4xl font-extrabold text-white tracking-tight">
+          <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white tracking-tight">
             Gestión de Tutores, Materias y Alumnos
           </h1>
           <p className="text-slate-400 text-sm md:text-base mt-1">
@@ -361,9 +396,9 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('solicitudes')}
-          className="bg-[#151E32] hover:border-amber-500/40 border border-slate-800 rounded-2xl p-5 flex items-center gap-4 text-left transition-colors"
+          className="bg-[#151E32] hover:border-amber-500/40 border border-slate-800 rounded-2xl p-4 sm:p-5 flex items-center gap-4 text-left transition-colors"
         >
-          <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+          <div className="w-12 h-12 shrink-0 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
             <Clock className="w-6 h-6" />
           </div>
           <div>
@@ -376,9 +411,9 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('tutores')}
-          className="bg-[#151E32] hover:border-emerald-500/40 border border-slate-800 rounded-2xl p-5 flex items-center gap-4 text-left transition-colors"
+          className="bg-[#151E32] hover:border-emerald-500/40 border border-slate-800 rounded-2xl p-4 sm:p-5 flex items-center gap-4 text-left transition-colors"
         >
-          <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+          <div className="w-12 h-12 shrink-0 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
             <CheckCircle2 className="w-6 h-6" />
           </div>
           <div>
@@ -395,9 +430,9 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('materias')}
-          className="bg-[#151E32] hover:border-blue-500/40 border border-slate-800 rounded-2xl p-5 flex items-center gap-4 text-left transition-colors"
+          className="bg-[#151E32] hover:border-blue-500/40 border border-slate-800 rounded-2xl p-4 sm:p-5 flex items-center gap-4 text-left transition-colors"
         >
-          <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+          <div className="w-12 h-12 shrink-0 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
             <BookOpen className="w-6 h-6" />
           </div>
           <div>
@@ -410,9 +445,9 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('alumnos')}
-          className="bg-[#151E32] hover:border-purple-500/40 border border-slate-800 rounded-2xl p-5 flex items-center gap-4 text-left transition-colors"
+          className="bg-[#151E32] hover:border-purple-500/40 border border-slate-800 rounded-2xl p-4 sm:p-5 flex items-center gap-4 text-left transition-colors"
         >
-          <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+          <div className="w-12 h-12 shrink-0 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
             <Users className="w-6 h-6" />
           </div>
           <div>
@@ -431,11 +466,11 @@ function AdminDashboard() {
       )}
 
       {/* Pestañas de navegación */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-4">
+      <div className="flex gap-2 overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap border-b border-slate-800 pb-4">
         <button
           type="button"
           onClick={() => setActiveTab('solicitudes')}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
+          className={`flex shrink-0 items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-all ${
             activeTab === 'solicitudes'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
               : 'bg-[#151E32] text-slate-400 hover:text-white border border-slate-800'
@@ -453,7 +488,7 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('materias')}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
+          className={`flex shrink-0 items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-all ${
             activeTab === 'materias'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
               : 'bg-[#151E32] text-slate-400 hover:text-white border border-slate-800'
@@ -466,7 +501,7 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('alumnos')}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
+          className={`flex shrink-0 items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-all ${
             activeTab === 'alumnos'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
               : 'bg-[#151E32] text-slate-400 hover:text-white border border-slate-800'
@@ -479,7 +514,7 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveTab('tutores')}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
+          className={`flex shrink-0 items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-all ${
             activeTab === 'tutores'
               ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
               : 'bg-[#151E32] text-slate-400 hover:text-white border border-slate-800'
@@ -492,7 +527,7 @@ function AdminDashboard() {
 
       {/* PESTAÑA 1: SOLICITUDES PARA SER TUTOR */}
       {activeTab === 'solicitudes' && (
-        <div className="bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6">
+        <div className="bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex flex-wrap gap-2">
               {[
@@ -551,11 +586,11 @@ function AdminDashboard() {
                 return (
                   <div
                     key={sol.id}
-                    className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-6 flex flex-col justify-between gap-5 hover:border-slate-600 transition-colors"
+                    className="bg-slate-800/60 border border-slate-700/80 rounded-2xl p-4 sm:p-6 flex flex-col justify-between gap-5 hover:border-slate-600 transition-colors"
                   >
                     <div className="space-y-4">
                       <div className="flex items-start justify-between gap-3">
-                        <div>
+                        <div className="min-w-0">
                           <span className="inline-block text-xs font-semibold text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2.5 py-0.5 rounded-md mb-2">
                             {sol.materia_principal}
                           </span>
@@ -564,11 +599,11 @@ function AdminDashboard() {
                             {student.matricula} • {student.careerName}
                           </p>
                           {student.email && (
-                            <p className="text-xs text-slate-500 mt-0.5">{student.email}</p>
+                            <p className="text-xs text-slate-500 mt-0.5 break-all">{student.email}</p>
                           )}
                         </div>
 
-                        <div className="flex flex-col items-end gap-1.5">
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
                           <span
                             className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${
                               estado === 'aprobado'
@@ -610,7 +645,7 @@ function AdminDashboard() {
                       </div>
 
                       {student.constanciaUrl && (
-                        <div className="flex items-center justify-between gap-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3.5 py-2.5">
                           <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
                             <FileCheck2 className="w-4 h-4" />
                             Constancia adjunta (Prom. {Number(student.promedioGeneral).toFixed(1)})
@@ -689,7 +724,7 @@ function AdminDashboard() {
       {activeTab === 'materias' && (
         <div className="space-y-6">
           {/* Selector de carrera y cuatrimestre */}
-          <div className="bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 space-y-6">
+          <div className="bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-6">
             <div>
               <h3 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-3">
                 1. Selecciona la Carrera
@@ -771,7 +806,7 @@ function AdminDashboard() {
           {/* Vista maestra-detalle: Materias a la izquierda y sus tutores a la derecha */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Lista de materias */}
-            <div className="lg:col-span-5 bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 space-y-4 h-fit">
+            <div className="lg:col-span-5 bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 h-fit">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-bold text-white flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-blue-400" />
@@ -790,7 +825,7 @@ function AdminDashboard() {
                 />
               </div>
 
-              <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-[360px] lg:max-h-[480px] overflow-y-auto pr-1">
                 {currentSubjects.map((sub) => {
                   const tutorsCount = getTutorsForSubject(sub).length;
                   const isSelected = activeSubject?.id === sub.id;
@@ -828,7 +863,7 @@ function AdminDashboard() {
             </div>
 
             {/* Tutores de la materia seleccionada */}
-            <div className="lg:col-span-7 bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 space-y-6">
+            <div className="lg:col-span-7 bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-6">
               {activeSubject ? (
                 <>
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-4">
@@ -836,7 +871,7 @@ function AdminDashboard() {
                       <p className="text-xs font-semibold text-orange-400 uppercase tracking-wider">
                         {selectedSemester} • {careers.find((c) => c.id === selectedCareer)?.name}
                       </p>
-                      <h3 className="text-2xl font-bold text-white mt-0.5">
+                      <h3 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
                         Tutores de <span className="text-blue-400">{activeSubject.name}</span>
                       </h3>
                     </div>
@@ -857,10 +892,10 @@ function AdminDashboard() {
                               <img
                                 src={tutor.image}
                                 alt={tutor.name}
-                                className="w-14 h-14 rounded-full object-cover ring-2 ring-slate-700"
+                                className="w-14 h-14 shrink-0 rounded-full object-cover ring-2 ring-slate-700"
                               />
                             ) : (
-                              <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-emerald-500 to-blue-500 flex items-center justify-center text-white font-bold text-lg">
+                              <div className="w-14 h-14 shrink-0 rounded-full bg-gradient-to-tr from-emerald-500 to-blue-500 flex items-center justify-center text-white font-bold text-lg">
                                 {tutor.name.slice(0, 2).toUpperCase()}
                               </div>
                             )}
@@ -924,7 +959,7 @@ function AdminDashboard() {
 
       {/* PESTAÑA 3: ALUMNOS REGISTRADOS EN FIREBASE */}
       {activeTab === 'alumnos' && (
-        <div className="bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6">
+        <div className="bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h3 className="text-xl font-bold text-white flex items-center gap-2">
@@ -953,79 +988,70 @@ function AdminDashboard() {
               Aún no hay perfiles de estudiantes registrados en Firebase.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800 text-xs uppercase text-slate-400">
-                    <th className="py-3.5 px-4">Estudiante</th>
-                    <th className="py-3.5 px-4">Matrícula</th>
-                    <th className="py-3.5 px-4">Carrera</th>
-                    <th className="py-3.5 px-4">Correo</th>
-                    <th className="py-3.5 px-4">Solicitudes de Tutor</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70 text-sm">
-                  {profilesList
-                    .filter((p) => {
-                      if (!directorySearch.trim()) return true;
-                      const q = directorySearch.toLowerCase();
-                      return (
-                        (p.name || '').toLowerCase().includes(q) ||
-                        (p.matricula || '').toLowerCase().includes(q) ||
-                        (p.email || '').toLowerCase().includes(q)
-                      );
-                    })
-                    .map((profile) => {
-                      const studentSolicitudes = solicitudes.filter(
-                        (s) => s.estudiante_id === profile.id
-                      );
-                      return (
-                        <tr key={profile.id} className="hover:bg-slate-800/40 transition-colors">
-                          <td className="py-3.5 px-4 font-semibold text-white">{profile.name}</td>
-                          <td className="py-3.5 px-4">
-                            <span className="px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono text-xs">
-                              {profile.matricula}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-4 text-slate-300">
-                            {careers.find((c) => c.id === profile.career_id)?.name || profile.career_id}
-                          </td>
-                          <td className="py-3.5 px-4 text-slate-400">{profile.email}</td>
-                          <td className="py-3.5 px-4">
-                            {studentSolicitudes.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5">
-                                {studentSolicitudes.map((sol) => (
-                                  <span
-                                    key={sol.id}
-                                    className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${
-                                      sol.estado === 'aprobado'
-                                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                                        : sol.estado === 'rechazado'
-                                        ? 'bg-red-500/15 text-red-400 border-red-500/30'
-                                        : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                                    }`}
-                                  >
-                                    {sol.materia_principal} ({sol.estado || 'pendiente'})
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-xs text-slate-500">Sin postulaciones</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
+            <>
+              {/* Vista móvil: tarjetas */}
+              <div className="md:hidden space-y-3">
+                {filteredProfiles.map((profile) => (
+                  <div
+                    key={profile.id}
+                    className="bg-slate-800/50 border border-slate-700/80 rounded-2xl p-4 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="font-semibold text-white text-sm break-words min-w-0">{profile.name}</p>
+                      <span className="shrink-0 px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono text-[11px]">
+                        {profile.matricula}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      {careers.find((c) => c.id === profile.career_id)?.name || profile.career_id}
+                    </p>
+                    <p className="text-xs text-slate-400 break-all">{profile.email}</p>
+                    <div className="pt-2 border-t border-slate-700/60">
+                      {renderSolicitudesBadges(profile.id)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Vista escritorio: tabla */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                      <th className="py-3.5 px-4">Estudiante</th>
+                      <th className="py-3.5 px-4">Matrícula</th>
+                      <th className="py-3.5 px-4">Carrera</th>
+                      <th className="py-3.5 px-4">Correo</th>
+                      <th className="py-3.5 px-4">Solicitudes de Tutor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-sm">
+                    {filteredProfiles.map((profile) => (
+                      <tr key={profile.id} className="hover:bg-slate-800/40 transition-colors">
+                        <td className="py-3.5 px-4 font-semibold text-white">{profile.name}</td>
+                        <td className="py-3.5 px-4">
+                          <span className="px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono text-xs">
+                            {profile.matricula}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-300">
+                          {careers.find((c) => c.id === profile.career_id)?.name || profile.career_id}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-400">{profile.email}</td>
+                        <td className="py-3.5 px-4">{renderSolicitudesBadges(profile.id)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
 
       {/* PESTAÑA 4: PLANTILLA DE TUTORES */}
       {activeTab === 'tutores' && (
-        <div className="bg-[#151E32]/60 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6">
+        <div className="bg-[#151E32]/60 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 md:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h3 className="text-xl font-bold text-white flex items-center gap-2">

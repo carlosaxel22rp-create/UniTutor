@@ -15,15 +15,20 @@ import {
   Eye,
   AlertCircle,
   Video,
+  CreditCard,
+  Menu,
+  X,
 } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db, auth } from './lib/firebase';
 import { apiRequest } from './lib/api';
 import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
+import MisAsesoriasView from './components/MisAsesoriasView';
 import AdminDashboard from './components/AdminDashboard';
 import ConstanciaModal from './components/ConstanciaModal';
 import NotificationBell from './components/NotificationBell';
+import CheckoutModal from './components/CheckoutModal';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 import { obtenerProximaFechaDia } from './lib/dateUtils';
 import {
@@ -47,7 +52,6 @@ function parseTutorSchedule(req) {
       ? req.horarios_disponibles
       : null;
 
-  // Respaldo para solicitudes aprobadas anteriormente con texto libre
   if (!hours) {
     if (req.disponibilidad_horaria) {
       const parts = req.disponibilidad_horaria.split('•');
@@ -72,7 +76,8 @@ function App() {
   const [selectedSemester, setSelectedSemester] = useState(null);
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [selectedTutor, setSelectedTutor] = useState(null);
-  const [showTutorForm, setShowTutorForm] = useState(false);
+  const [activeView, setActiveView] = useState('home'); // 'home' | 'asesorias' | 'tutor-panel'
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dbSubjects, setDbSubjects] = useState([]);
   const [approvedRequests, setApprovedRequests] = useState([]);
   const [profilesById, setProfilesById] = useState({});
@@ -86,18 +91,28 @@ function App() {
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState(null);
 
-  // Manejo de navegación directa desde notificaciones y enlaces de correo (?view=...)
+  // Estados para pasarela de pagos en garantía (Escrow / Stripe)
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [pendingCheckoutData, setPendingCheckoutData] = useState(null);
+  const [paymentProcessing, setPaymentProcessing] = useState(false);
+  const [stripeBanner, setStripeBanner] = useState(null);
+
   const handleAppNavigate = (route) => {
     if (!route) return;
+    setMobileMenuOpen(false);
     window.history.pushState({}, '', route);
     const queryString = route.includes('?') ? route.split('?')[1] : '';
     const params = new URLSearchParams(queryString);
     const targetView = params.get('view');
 
-    if (targetView === 'asesorias' || targetView === 'tutor-panel') {
-      setShowTutorForm(true);
+    if (targetView === 'asesorias') {
+      setActiveView('asesorias');
+      setSelectedTutor(null);
+    } else if (targetView === 'tutor-panel') {
+      setActiveView('tutor-panel');
+      setSelectedTutor(null);
     } else {
-      setShowTutorForm(false);
+      setActiveView('home');
     }
   };
 
@@ -105,8 +120,12 @@ function App() {
     const syncFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
       const view = params.get('view');
-      if (view === 'asesorias' || view === 'tutor-panel') {
-        setShowTutorForm(true);
+      if (view === 'asesorias') {
+        setActiveView('asesorias');
+      } else if (view === 'tutor-panel') {
+        setActiveView('tutor-panel');
+      } else {
+        setActiveView('home');
       }
     };
     syncFromUrl();
@@ -126,8 +145,57 @@ function App() {
     return () => subscription?.unsubscribe();
   }, []);
 
+  const isVerifiedSession = Boolean(session && !session.requiresVerification);
+
   useEffect(() => {
-    if (!session || session.role === 'admin') return;
+    if (!isVerifiedSession) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const paymentStatus = params.get('payment_status');
+    const bookingId = params.get('booking_id');
+    const sessionId = params.get('session_id');
+
+    if (!paymentStatus) return;
+
+    if (paymentStatus === 'success' && bookingId && sessionId) {
+      apiRequest(
+        `/api/payments/verify-stripe?booking_id=${encodeURIComponent(
+          bookingId
+        )}&session_id=${encodeURIComponent(sessionId)}`,
+        'GET'
+      )
+        .then((res) => {
+          if (res.status === 'retenido_garantia') {
+            setStripeBanner({
+              type: 'success',
+              text: `¡Pago confirmado y retenido en garantía! Referencia: ${res.referencia || sessionId}. Tu asesoría quedó agendada.`,
+            });
+          } else {
+            setStripeBanner({
+              type: 'warning',
+              text: `Estado del pago en Stripe: ${res.status}.`,
+            });
+          }
+          handleAppNavigate('/?view=asesorias');
+        })
+        .catch((err) => {
+          setStripeBanner({
+            type: 'error',
+            text: err.message || 'No se pudo verificar el pago de Stripe.',
+          });
+          window.history.replaceState({}, '', '/');
+        });
+    } else if (paymentStatus === 'cancelled') {
+      setStripeBanner({
+        type: 'warning',
+        text: 'El pago fue cancelado en Stripe. Puedes intentarlo de nuevo cuando gustes.',
+      });
+      window.history.replaceState({}, '', '/');
+    }
+  }, [isVerifiedSession]);
+
+  useEffect(() => {
+    if (!isVerifiedSession || session?.role === 'admin') return;
     let active = true;
     const uid = auth.currentUser?.uid;
 
@@ -168,14 +236,12 @@ function App() {
           setPendingBookingsCount(pending);
         }
       })
-      .catch(() => {
-        // Si falla la red se mantiene el catálogo base
-      });
+      .catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [session, showTutorForm]);
+  }, [isVerifiedSession, session?.role, activeView]);
 
   if (authLoading) {
     return (
@@ -185,8 +251,14 @@ function App() {
     );
   }
 
-  if (!session) {
-    return <AuthScreen careers={careers} onAuthSuccess={setSession} />;
+  if (!session || session.requiresVerification) {
+    return (
+      <AuthScreen
+        careers={careers}
+        initialVerificationEmail={session?.email || ''}
+        onAuthSuccess={setSession}
+      />
+    );
   }
 
   const isAdmin = session.role === 'admin';
@@ -197,11 +269,12 @@ function App() {
 
   const handleLogout = () => {
     logout();
+    setMobileMenuOpen(false);
     setSelectedCareer(null);
     setSelectedSemester(null);
     setSelectedSubject(null);
     setSelectedTutor(null);
-    setShowTutorForm(false);
+    setActiveView('home');
     window.history.pushState({}, '', '/');
   };
 
@@ -230,8 +303,6 @@ function App() {
     setSelectedTutor(null);
   };
 
-  // Calcula dinámicamente las fechas reales más próximas (ej. "Lunes 7 Dic", "Martes 8 Dic")
-  // ordenadas cronológicamente y saltando +7 días automáticamente si ya pasaron
   const buildDynamicDaysForTutor = (tutor) => {
     const rawDays = tutor?.days?.length > 0 ? tutor.days : DEFAULT_DAYS;
     const rawHours = tutor?.hours?.length > 0 ? tutor.hours : DEFAULT_HOURS;
@@ -247,6 +318,7 @@ function App() {
 
     setSelectedTutor({
       ...tutor,
+      tarifa_hora: Number(tutor.tarifa_hora ?? 80),
       days: tutorDays,
       hours: tutorHours,
     });
@@ -277,6 +349,7 @@ function App() {
       );
       const subjectId = String(selectedSubject.id || selectedSubject.name);
       const fechaHora = `${selectedDay} - ${selectedHour}`;
+      const tarifaTutor = Number(selectedTutor.tarifa_hora ?? 80);
 
       const result = await apiRequest('/api/bookings', 'POST', {
         tutor_id: tutorId,
@@ -284,17 +357,66 @@ function App() {
         subject_name: selectedSubject.name,
         fecha_hora: fechaHora,
         modalidad: 'Virtual',
+        tarifa_tutor: tarifaTutor,
       });
 
-      setBookingSuccess({
-        bookingId: result.folio || result.booking_id,
+      if (result.estado_pago === 'gratuito' || tarifaTutor <= 0) {
+        setBookingSuccess({
+          bookingId: result.folio || result.booking_id,
+          fechaHora,
+          modalidad: 'Virtual',
+          estadoPago: 'Gratuita ($0.00 MXN)',
+        });
+        return;
+      }
+
+      setPendingCheckoutData({
+        bookingId: result.booking_id,
+        folio: result.folio,
         fechaHora,
-        modalidad: 'Virtual',
+        montoTutor: result.monto_tutor,
+        comisionPlataforma: result.comision_plataforma,
+        montoTotal: result.monto_total,
       });
+      setCheckoutOpen(true);
     } catch (err) {
       setBookingError(err.message || 'No se pudo agendar la tutoría.');
     } finally {
       setBookingLoading(false);
+    }
+  };
+
+  const handleConfirmPayment = async (paymentData) => {
+    if (!pendingCheckoutData || !selectedTutor || !selectedSubject) return;
+
+    setPaymentProcessing(true);
+    try {
+      const res = await apiRequest('/api/payments/create-checkout', 'POST', {
+        booking_id: pendingCheckoutData.bookingId,
+        materia: selectedSubject.name,
+        tutor_nombre: selectedTutor.name,
+        estudiante_email: session.email || auth.currentUser?.email || '',
+        monto_tutor: paymentData.monto_tutor,
+        comision_plataforma: paymentData.comision_plataforma,
+        monto_total: paymentData.monto_total,
+        modo: 'stripe',
+      });
+
+      if (res.checkout_url) {
+        window.location.href = res.checkout_url;
+        return;
+      }
+
+      setCheckoutOpen(false);
+      setBookingSuccess({
+        bookingId: pendingCheckoutData.folio || pendingCheckoutData.bookingId,
+        fechaHora: pendingCheckoutData.fechaHora,
+        modalidad: 'Virtual',
+        estadoPago: `Retenido en garantía ($${paymentData.monto_total.toFixed(2)} MXN · Ref: ${res.folio})`,
+      });
+      setPendingCheckoutData(null);
+    } finally {
+      setPaymentProcessing(false);
     }
   };
 
@@ -304,6 +426,7 @@ function App() {
   const getDynamicTutors = () => {
     const base = getDynamicTutorsForSubject(selectedSubject, selectedCareer).map((t) => ({
       ...t,
+      tarifa_hora: Number(t.tarifa_hora ?? 80),
       days: t.days || DEFAULT_DAYS,
       promedio_general: t.rating,
       calificacion_materia: Math.min(10, Number((t.rating + 0.1).toFixed(1))),
@@ -336,6 +459,7 @@ function App() {
           rating: req.calificacion_materia || 9.5,
           calificacion_materia: req.calificacion_materia || 9.5,
           promedio_general: promedioGeneral,
+          tarifa_hora: Number(req.tarifa_hora ?? 80),
           reviews: 1,
           image: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
           career:
@@ -357,102 +481,249 @@ function App() {
   };
 
   const dynamicTutorDays = selectedTutor ? buildDynamicDaysForTutor(selectedTutor) : [];
+  const tarifaSeleccionada = Number(selectedTutor?.tarifa_hora ?? 80);
+  const comisionSeleccionada = Number((tarifaSeleccionada * 0.1).toFixed(2));
+  const totalSeleccionado = Number((tarifaSeleccionada + comisionSeleccionada).toFixed(2));
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans selection:bg-orange-500/30">
-      {/* Navbar */}
-      <nav className="border-b border-slate-800 bg-[#0F172A]/80 backdrop-blur-md sticky top-0 z-10 px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="w-6 h-6 text-blue-500" />
-          <span className="text-xl font-bold text-white tracking-wide">UniTutor</span>
-          {isAdmin && (
-            <span className="ml-1 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Admin
-            </span>
-          )}
-        </div>
+    <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans selection:bg-orange-500/30 overflow-x-hidden">
+      {/* Navbar Responsiva */}
+      <nav className="border-b border-slate-800 bg-[#0F172A]/90 backdrop-blur-md sticky top-0 z-20 px-4 sm:px-6 py-3.5">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTutor(null);
+              handleAppNavigate('/');
+            }}
+            className="flex items-center gap-2 text-left shrink-0"
+          >
+            <CheckCircle2 className="w-6 h-6 text-blue-500" />
+            <span className="text-lg sm:text-xl font-bold text-white tracking-wide">UniTutor</span>
+            {isAdmin && (
+              <span className="ml-1 px-2 py-0.5 text-[10px] sm:text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Admin
+              </span>
+            )}
+          </button>
 
-        <div className="flex items-center gap-6">
-          {!isAdmin && (
-            <button
-              type="button"
-              onClick={() => setShowTutorForm(true)}
-              className={`flex items-center gap-2 text-sm font-semibold transition-colors ${
-                isCurrentStudentApprovedTutor
-                  ? 'text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 rounded-xl'
-                  : 'text-slate-300 hover:text-blue-400'
-              }`}
-            >
-              {isCurrentStudentApprovedTutor ? (
-                <>
-                  <FileCheck2 className="w-4 h-4" /> Mi perfil de tutor
+          {/* Navegación Desktop */}
+          <div className="hidden md:flex items-center gap-4">
+            {!isAdmin && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAppNavigate('/?view=asesorias')}
+                  className={`flex items-center gap-2 text-sm font-semibold px-3 py-1.5 rounded-xl border transition-colors ${
+                    activeView === 'asesorias'
+                      ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                      : 'border-transparent text-slate-300 hover:text-blue-400 hover:bg-slate-800/50'
+                  }`}
+                >
+                  <CalendarDays className="w-4 h-4" />
+                  <span>Mis asesorías</span>
                   {pendingBookingsCount > 0 && (
-                    <span className="ml-1 px-1.5 py-0.5 text-[10px] font-extrabold bg-orange-500 text-white rounded-full">
+                    <span className="px-1.5 py-0.5 text-[10px] font-extrabold bg-orange-500 text-white rounded-full">
                       {pendingBookingsCount}
                     </span>
                   )}
-                </>
-              ) : (
-                <>
-                  <BookOpen className="w-4 h-4" /> Ser tutor
-                </>
-              )}
-            </button>
-          )}
+                </button>
 
-          {/* Campanita de notificaciones en tiempo real */}
-          <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
+                <button
+                  type="button"
+                  onClick={() => handleAppNavigate('/?view=tutor-panel')}
+                  className={`flex items-center gap-2 text-sm font-semibold px-3 py-1.5 rounded-xl border transition-colors ${
+                    isCurrentStudentApprovedTutor
+                      ? activeView === 'tutor-panel'
+                        ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                        : 'text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                      : activeView === 'tutor-panel'
+                      ? 'bg-slate-800 border-slate-600 text-white'
+                      : 'border-transparent text-slate-300 hover:text-blue-400 hover:bg-slate-800/50'
+                  }`}
+                >
+                  {isCurrentStudentApprovedTutor ? (
+                    <span className="inline-flex items-center gap-2">
+                      <FileCheck2 className="w-4 h-4" />
+                      <span>Mi perfil de tutor</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-2">
+                      <BookOpen className="w-4 h-4" />
+                      <span>Ser tutor</span>
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
 
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center overflow-hidden">
-              <span className="text-sm font-bold text-white">{userInitials}</span>
+            <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
+
+            <div className="flex items-center gap-3 pl-2 border-l border-slate-800">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center shrink-0">
+                <span className="text-sm font-bold text-white">{userInitials}</span>
+              </div>
+              <div className="hidden lg:block text-sm min-w-0 max-w-[160px]">
+                <p className="font-semibold text-white leading-tight truncate">{session.name}</p>
+                <p className="text-xs text-slate-400 truncate">{session.matricula}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Cerrar sesión"
+                className="text-slate-400 hover:text-red-400 transition-colors p-1"
+              >
+                <LogOut className="w-5 h-5" />
+              </button>
             </div>
-            <div className="hidden sm:block text-sm">
-              <p className="font-semibold text-white leading-tight">{session.name}</p>
-              <p className="text-xs text-slate-400">{session.matricula}</p>
-            </div>
+          </div>
+
+          {/* Controles Móviles */}
+          <div className="flex md:hidden items-center gap-2">
+            <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
             <button
               type="button"
-              onClick={handleLogout}
-              title="Cerrar sesión"
-              className="text-slate-400 hover:text-red-400 transition-colors"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label="Abrir menú"
+              className="p-2 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-200 hover:text-white"
             >
-              <LogOut className="w-5 h-5" />
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
+
+        {/* Menú desplegable móvil */}
+        {mobileMenuOpen && (
+          <div className="md:hidden mt-3 pt-3 border-t border-slate-800 flex flex-col gap-2">
+            <div className="flex items-center gap-3 px-2 py-2 bg-slate-900/60 rounded-xl">
+              <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center shrink-0">
+                <span className="text-sm font-bold text-white">{userInitials}</span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-white text-sm truncate">{session.name}</p>
+                <p className="text-xs text-slate-400 truncate">{session.matricula}</p>
+              </div>
+            </div>
+
+            {!isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleAppNavigate('/?view=asesorias')}
+                  className={`flex items-center justify-between text-sm font-semibold px-3 py-2.5 rounded-xl border transition-colors ${
+                    activeView === 'asesorias'
+                      ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                      : 'border-slate-800 text-slate-300 hover:bg-slate-800/50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <CalendarDays className="w-4 h-4" />
+                    Mis asesorías
+                  </span>
+                  {pendingBookingsCount > 0 && (
+                    <span className="px-2 py-0.5 text-xs font-extrabold bg-orange-500 text-white rounded-full">
+                      {pendingBookingsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleAppNavigate('/?view=tutor-panel')}
+                  className={`flex items-center gap-2 text-sm font-semibold px-3 py-2.5 rounded-xl border transition-colors ${
+                    isCurrentStudentApprovedTutor
+                      ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
+                      : activeView === 'tutor-panel'
+                      ? 'bg-slate-800 border-slate-600 text-white'
+                      : 'border-slate-800 text-slate-300 hover:bg-slate-800/50'
+                  }`}
+                >
+                  {isCurrentStudentApprovedTutor ? (
+                    <>
+                      <FileCheck2 className="w-4 h-4" />
+                      <span>Mi perfil de tutor</span>
+                    </>
+                  ) : (
+                    <>
+                      <BookOpen className="w-4 h-4" />
+                      <span>Ser tutor</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex items-center gap-2 text-sm font-semibold px-3 py-2.5 rounded-xl text-red-400 hover:bg-red-500/10 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Cerrar sesión</span>
+            </button>
+          </div>
+        )}
       </nav>
 
-      <main className="max-w-6xl mx-auto px-6 py-12">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-12">
+        {/* Banner de resultado de Stripe Checkout */}
+        {stripeBanner && (
+          <div
+            className={`mb-6 sm:mb-8 rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm ${
+              stripeBanner.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : stripeBanner.type === 'warning'
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-300'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-2.5">
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" />
+              <span>{stripeBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStripeBanner(null)}
+              className="text-xs font-bold underline opacity-80 hover:opacity-100 self-end sm:self-auto"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
         {isAdmin ? (
           <AdminDashboard />
-        ) : showTutorForm ? (
+        ) : activeView === 'asesorias' ? (
+          <MisAsesoriasView
+            session={session}
+            isTutor={isCurrentStudentApprovedTutor}
+            onPendingCountChange={setPendingBookingsCount}
+            onBack={() => handleAppNavigate('/')}
+          />
+        ) : activeView === 'tutor-panel' ? (
           <FormularioSolicitudTutor
             session={session}
-            onBack={() => {
-              setShowTutorForm(false);
-              window.history.pushState({}, '', '/');
-            }}
+            onBack={() => handleAppNavigate('/')}
           />
         ) : (
           <>
-            {/* HERO SECTION - Se oculta al seleccionar tutor */}
+            {/* HERO SECTION */}
             {!selectedTutor && (
-              <div className="mb-16 animate-fade-in">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 mb-6">
+              <div className="mb-10 sm:mb-16 animate-fade-in">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 mb-5">
                   <span className="w-2 h-2 rounded-full bg-blue-500"></span>
                   <span className="text-xs font-medium text-slate-300">Asesorías virtuales entre compañeros</span>
                 </div>
 
-                <h1 className="text-5xl md:text-6xl font-extrabold text-white mb-4 tracking-tight">
-                  Buscas a alguien que <br />
+                <h1 className="text-3xl sm:text-5xl md:text-6xl font-extrabold text-white mb-4 tracking-tight leading-tight">
+                  Buscas a alguien que <br className="hidden sm:inline" />
                   <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-400">
                     te pueda ayudar a aprender?
                   </span>
                 </h1>
 
-                <p className="text-lg text-slate-400 max-w-2xl mb-10">
+                <p className="text-base sm:text-lg text-slate-400 max-w-2xl mb-8 sm:mb-10">
                   Tutorías virtuales entre compañeros para tu universidad. Aprende de estudiantes que ya pasaron la materia.
                 </p>
 
@@ -461,12 +732,12 @@ function App() {
                     <input
                       type="text"
                       placeholder="Carrera, materia..."
-                      className="bg-transparent border-none outline-none text-slate-200 w-full placeholder-slate-500"
+                      className="bg-transparent border-none outline-none text-slate-200 w-full placeholder-slate-500 text-sm sm:text-base"
                     />
                   </div>
                   <button
                     type="button"
-                    className="bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 px-8 rounded-xl transition-all shadow-lg shadow-orange-500/20"
+                    className="bg-orange-500 hover:bg-orange-600 text-white font-bold py-3 px-8 rounded-xl transition-all shadow-lg shadow-orange-500/20 w-full sm:w-auto"
                   >
                     Buscar
                   </button>
@@ -478,8 +749,8 @@ function App() {
             <div>
               {!selectedTutor && (
                 <>
-                  <h2 className="text-xl font-bold text-white mb-6">Busca tu carrera</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+                  <h2 className="text-lg sm:text-xl font-bold text-white mb-4 sm:mb-6">Busca tu carrera</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8">
                     {careers.map((career) => {
                       const Icon = career.icon;
                       const isSelected = selectedCareer === career.id;
@@ -488,14 +759,14 @@ function App() {
                           key={career.id}
                           type="button"
                           onClick={() => handleCareerSelect(career.id)}
-                          className={`flex flex-col items-start p-6 rounded-2xl border text-left transition-all ${
+                          className={`flex flex-row sm:flex-col items-center sm:items-start gap-3 sm:gap-0 p-4 sm:p-6 rounded-2xl border text-left transition-all ${
                             isSelected
                               ? 'bg-slate-800 border-blue-500 ring-1 ring-blue-500'
                               : 'bg-[#151E32] border-slate-800 hover:border-slate-600'
                           }`}
                         >
-                          <Icon className={`w-6 h-6 mb-4 ${isSelected ? 'text-blue-400' : 'text-slate-400'}`} />
-                          <span className="font-semibold text-white mb-1">{career.name}</span>
+                          <Icon className={`w-6 h-6 shrink-0 sm:mb-4 ${isSelected ? 'text-blue-400' : 'text-slate-400'}`} />
+                          <span className="font-semibold text-white text-sm sm:text-base">{career.name}</span>
                         </button>
                       );
                     })}
@@ -503,28 +774,28 @@ function App() {
                 </>
               )}
 
-              <div className="bg-[#151E32]/50 border border-slate-800 rounded-3xl p-8 md:p-12 flex flex-col min-h-[300px]">
+              <div className="bg-[#151E32]/50 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-8 md:p-12 flex flex-col min-h-[260px] sm:min-h-[300px]">
                 {!selectedCareer ? (
-                  <div className="text-center animate-fade-in m-auto">
+                  <div className="text-center animate-fade-in m-auto py-8">
                     <GraduationCap className="w-12 h-12 text-slate-600 mx-auto mb-4 opacity-50" />
-                    <h3 className="text-lg font-semibold text-white mb-2">
+                    <h3 className="text-base sm:text-lg font-semibold text-white mb-2">
                       Selecciona tu carrera y empieza a aprender
                     </h3>
                   </div>
                 ) : (
                   <div className="animate-fade-in w-full">
                     {!selectedTutor && (
-                      <div className="text-center mb-8">
-                        <h3 className="text-xl font-bold text-white mb-4">
+                      <div className="text-center mb-6 sm:mb-8">
+                        <h3 className="text-lg sm:text-xl font-bold text-white mb-4">
                           {careers.find((c) => c.id === selectedCareer)?.name} - Selecciona un Cuatrimestre
                         </h3>
-                        <div className="flex gap-3 justify-center flex-wrap">
+                        <div className="flex gap-2 sm:gap-3 justify-center flex-wrap">
                           {semesters.map((sem) => (
                             <button
                               key={sem}
                               type="button"
                               onClick={() => handleSemesterSelect(sem)}
-                              className={`px-4 py-2 rounded-lg border transition-colors text-sm ${
+                              className={`px-3.5 sm:px-4 py-2 rounded-lg border transition-colors text-xs sm:text-sm ${
                                 selectedSemester === sem
                                   ? 'bg-blue-600 border-blue-500 text-white'
                                   : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
@@ -540,15 +811,14 @@ function App() {
                     {selectedSemester && (
                       <div className="animate-fade-in">
                         {!selectedSubject ? (
-                          // 1. VISTA DE MATERIAS
-                          <div className="border-t border-slate-800 pt-8 mt-4">
-                            <div className="flex items-center gap-2 mb-6">
-                              <BookOpen className="w-5 h-5 text-blue-400" />
-                              <h4 className="text-lg font-semibold text-white">
+                          <div className="border-t border-slate-800 pt-6 sm:pt-8 mt-4">
+                            <div className="flex items-center gap-2 mb-5 sm:mb-6">
+                              <BookOpen className="w-5 h-5 text-blue-400 shrink-0" />
+                              <h4 className="text-base sm:text-lg font-semibold text-white">
                                 Materias Disponibles ({selectedSemester})
                               </h4>
                             </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
                               {getSubjects().map((subject) => (
                                 <div
                                   key={subject.id}
@@ -574,17 +844,16 @@ function App() {
                             </div>
                           </div>
                         ) : !selectedTutor ? (
-                          // 2. VISTA DE CATÁLOGO DE TUTORES GENERADA DINÁMICAMENTE
-                          <div className="border-t border-slate-800 pt-8 mt-4 animate-fade-in">
+                          <div className="border-t border-slate-800 pt-6 sm:pt-8 mt-4 animate-fade-in">
                             <button
                               type="button"
                               onClick={() => setSelectedSubject(null)}
-                              className="flex items-center gap-2 text-sm text-slate-400 hover:text-blue-400 transition-colors mb-6"
+                              className="flex items-center gap-2 text-sm text-slate-400 hover:text-blue-400 transition-colors mb-5 sm:mb-6"
                             >
                               <ArrowLeft className="w-4 h-4" /> Volver a las materias
                             </button>
                             <div className="mb-6">
-                              <h4 className="text-2xl font-bold text-white">
+                              <h4 className="text-xl sm:text-2xl font-bold text-white">
                                 Tutores para <span className="text-blue-400">{selectedSubject.name}</span>
                               </h4>
                             </div>
@@ -593,7 +862,7 @@ function App() {
                                 <div
                                   key={tutor.uniqueId}
                                   onClick={() => handleTutorSelect(tutor)}
-                                  className="bg-slate-800 rounded-2xl p-6 border border-slate-700 flex flex-col items-center text-center hover:border-blue-500 transition-colors group cursor-pointer"
+                                  className="bg-slate-800 rounded-2xl p-5 sm:p-6 border border-slate-700 flex flex-col items-center text-center hover:border-blue-500 transition-colors group cursor-pointer"
                                 >
                                   <img
                                     src={tutor.image}
@@ -608,11 +877,17 @@ function App() {
                                   </div>
 
                                   {tutor.hasVerifiedConstancia && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-semibold mb-4">
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-semibold mb-2">
                                       <FileCheck2 className="w-3 h-3" />
                                       Promedio {Number(tutor.promedio_general || tutor.rating).toFixed(1)}
                                     </span>
                                   )}
+
+                                  <span className="text-xs font-bold text-orange-400 mb-4">
+                                    {Number(tutor.tarifa_hora ?? 80) > 0
+                                      ? `$${Number(tutor.tarifa_hora ?? 80).toFixed(0)} MXN / sesión`
+                                      : 'Sesión gratuita'}
+                                  </span>
 
                                   <button
                                     type="button"
@@ -625,34 +900,33 @@ function App() {
                             </div>
                           </div>
                         ) : (
-                          // 3. VISTA DE PERFIL DEL TUTOR CON CREDIBILIDAD ACADÉMICA Y AGENDA VIRTUAL
                           <div className="animate-fade-in">
                             <button
                               type="button"
                               onClick={() => setSelectedTutor(null)}
-                              className="flex items-center gap-2 text-sm text-slate-400 hover:text-blue-400 transition-colors mb-8"
+                              className="flex items-center gap-2 text-sm text-slate-400 hover:text-blue-400 transition-colors mb-6 sm:mb-8"
                             >
                               <ArrowLeft className="w-4 h-4" /> Volver a los tutores
                             </button>
 
-                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                              <div className="lg:col-span-2 flex flex-col gap-6">
-                                <div className="flex flex-col sm:flex-row gap-6 items-start sm:items-center bg-slate-800/50 p-6 rounded-3xl border border-slate-700">
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8">
+                              <div className="lg:col-span-2 flex flex-col gap-5 sm:gap-6">
+                                <div className="flex flex-col sm:flex-row gap-5 sm:gap-6 items-center sm:items-center text-center sm:text-left bg-slate-800/50 p-5 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-700">
                                   <img
                                     src={selectedTutor.image}
                                     alt={selectedTutor.name}
-                                    className="w-32 h-32 rounded-full object-cover ring-4 ring-slate-800 shadow-xl"
+                                    className="w-24 h-24 sm:w-32 sm:h-32 rounded-full object-cover ring-4 ring-slate-800 shadow-xl shrink-0"
                                   />
                                   <div>
-                                    <div className="flex flex-wrap items-center gap-2 mb-2">
-                                      <h2 className="text-3xl font-extrabold text-white">{selectedTutor.name}</h2>
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-2">
+                                      <h2 className="text-2xl sm:text-3xl font-extrabold text-white">{selectedTutor.name}</h2>
                                       {selectedTutor.hasVerifiedConstancia && (
                                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
                                           <FileCheck2 className="w-3.5 h-3.5" /> Constancia Verificada
                                         </span>
                                       )}
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-4 text-sm text-slate-400 mb-3">
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 sm:gap-4 text-xs sm:text-sm text-slate-400 mb-2">
                                       <span className="flex items-center gap-1">
                                         <User className="w-4 h-4" /> {selectedTutor.age} años
                                       </span>
@@ -668,11 +942,10 @@ function App() {
                                   </div>
                                 </div>
 
-                                {/* TARJETA DE CREDIBILIDAD ACADÉMICA Y CONSTANCIA DE ESTUDIOS */}
-                                <div className="bg-gradient-to-r from-emerald-950/40 to-slate-800/60 p-6 rounded-3xl border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                <div className="bg-gradient-to-r from-emerald-950/40 to-slate-800/60 p-5 sm:p-6 rounded-2xl sm:rounded-3xl border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                                   <div className="space-y-1.5">
                                     <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
-                                      <Award className="w-5 h-5" />
+                                      <Award className="w-5 h-5 shrink-0" />
                                       Credibilidad Académica • Constancia de Estudios
                                     </div>
                                     <p className="text-xs text-slate-300 leading-relaxed">
@@ -680,7 +953,7 @@ function App() {
                                       <strong className="text-white text-sm">
                                         {Number(selectedTutor.promedio_general || selectedTutor.rating).toFixed(1)} / 10
                                       </strong>{' '}
-                                      • Calificación en {selectedSubject?.name}:{' '}
+                                      · Calificación en {selectedSubject?.name}:{' '}
                                       <strong className="text-white text-sm">
                                         {Number(selectedTutor.calificacion_materia || selectedTutor.rating).toFixed(1)} / 10
                                       </strong>
@@ -695,25 +968,25 @@ function App() {
                                   <button
                                     type="button"
                                     onClick={() => setConstanciaModalTutor(selectedTutor)}
-                                    className="shrink-0 inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-3 rounded-xl transition-colors shadow-lg shadow-emerald-600/20"
+                                    className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-3 rounded-xl transition-colors shadow-lg shadow-emerald-600/20"
                                   >
                                     <Eye className="w-4 h-4" />
                                     Ver Constancia con Promedio
                                   </button>
                                 </div>
 
-                                <div className="bg-slate-800/50 p-6 rounded-3xl border border-slate-700">
+                                <div className="bg-slate-800/50 p-5 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-700">
                                   <h3 className="text-lg font-bold text-white mb-3">Sobre mí</h3>
-                                  <p className="text-slate-300 leading-relaxed">{selectedTutor.description}</p>
+                                  <p className="text-sm sm:text-base text-slate-300 leading-relaxed">{selectedTutor.description}</p>
                                 </div>
 
-                                <div className="bg-slate-800/50 p-6 rounded-3xl border border-slate-700">
+                                <div className="bg-slate-800/50 p-5 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-700">
                                   <h3 className="text-lg font-bold text-white mb-4">Materias que imparto</h3>
                                   <div className="flex flex-wrap gap-2">
                                     {selectedTutor.subjects.map((sub, index) => (
                                       <span
                                         key={index}
-                                        className="px-3 py-1.5 bg-blue-500/10 text-blue-400 border border-blue-500/20 rounded-lg text-sm font-medium"
+                                        className="px-3 py-1.5 bg-blue-500/10 text-blue-400 border border-blue-500/20 rounded-lg text-xs sm:text-sm font-medium"
                                       >
                                         {sub}
                                       </span>
@@ -722,21 +995,19 @@ function App() {
                                 </div>
                               </div>
 
-                              {/* PANEL DE RESERVA VIRTUAL CON FECHAS DINÁMICAS Y HORARIOS DEL TUTOR */}
-                              <div className="bg-slate-800 border border-slate-700 rounded-3xl p-6 h-fit sticky top-24">
+                              <div className="bg-slate-800 border border-slate-700 rounded-2xl sm:rounded-3xl p-5 sm:p-6 h-fit lg:sticky lg:top-24">
                                 <div className="flex items-center justify-between gap-2 mb-2">
-                                  <h3 className="text-xl font-bold text-white flex items-center gap-2">
-                                    <CalendarDays className="w-5 h-5 text-orange-500" /> Agendar Tutoría
+                                  <h3 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+                                    <CalendarDays className="w-5 h-5 text-orange-500 shrink-0" /> Agendar Tutoría
                                   </h3>
                                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-400 text-[11px] font-bold">
                                     <Video className="w-3 h-3" /> Virtual
                                   </span>
                                 </div>
-                                <p className="text-sm text-slate-400 mb-5">
+                                <p className="text-xs sm:text-sm text-slate-400 mb-5">
                                   Selecciona una de las próximas fechas y horarios disponibles de {selectedTutor.name}.
                                 </p>
 
-                                {/* Selector dinámico de próximas fechas reales del tutor */}
                                 <div className="mb-4">
                                   <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                                     Próximas fechas disponibles
@@ -763,8 +1034,7 @@ function App() {
                                   </div>
                                 </div>
 
-                                {/* Selector dinámico de horarios del tutor */}
-                                <div className="mb-6">
+                                <div className="mb-5">
                                   <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                                     Horarios disponibles
                                   </span>
@@ -793,6 +1063,31 @@ function App() {
                                   </div>
                                 </div>
 
+                                <div className="mb-5 bg-slate-900/70 border border-slate-700/80 rounded-2xl p-3.5 space-y-1.5 text-xs">
+                                  <div className="flex justify-between text-slate-400">
+                                    <span>Asesoría (1 sesión):</span>
+                                    <span className="text-slate-200 font-semibold">
+                                      ${tarifaSeleccionada.toFixed(2)} MXN
+                                    </span>
+                                  </div>
+                                  {tarifaSeleccionada > 0 && (
+                                    <div className="flex justify-between text-slate-400">
+                                      <span>Custodia UniTutor (10%):</span>
+                                      <span className="text-slate-200 font-semibold">
+                                        ${comisionSeleccionada.toFixed(2)} MXN
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="border-t border-slate-800 pt-1.5 flex justify-between text-sm font-extrabold text-white">
+                                    <span>Total en garantía:</span>
+                                    <span className="text-orange-400">
+                                      {tarifaSeleccionada > 0
+                                        ? `$${totalSeleccionado.toFixed(2)} MXN`
+                                        : 'Gratuita'}
+                                    </span>
+                                  </div>
+                                </div>
+
                                 {bookingError && (
                                   <div className="mb-4 flex items-start gap-2 bg-red-500/10 border border-red-500/30 text-red-400 text-xs rounded-xl p-3">
                                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -809,6 +1104,11 @@ function App() {
                                     <p className="text-slate-300">
                                       {bookingSuccess.fechaHora} (Modalidad {bookingSuccess.modalidad})
                                     </p>
+                                    {bookingSuccess.estadoPago && (
+                                      <p className="text-emerald-300 font-medium">
+                                        Pago: {bookingSuccess.estadoPago}
+                                      </p>
+                                    )}
                                     <p className="text-[11px] text-slate-400 font-mono">
                                       Folio: {bookingSuccess.bookingId}
                                     </p>
@@ -819,12 +1119,17 @@ function App() {
                                   type="button"
                                   disabled={bookingLoading}
                                   onClick={handleConfirmBooking}
-                                  className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold py-4 rounded-xl shadow-lg shadow-orange-500/20 transition-all flex justify-center items-center gap-2"
+                                  className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold py-3.5 sm:py-4 rounded-xl shadow-lg shadow-orange-500/20 transition-all flex justify-center items-center gap-2 text-sm sm:text-base"
                                 >
-                                  {bookingLoading ? 'Agendando...' : 'Confirmar Tutoría Virtual'}
+                                  <CreditCard className="w-4 h-4 shrink-0" />
+                                  {bookingLoading
+                                    ? 'Preparando reserva...'
+                                    : tarifaSeleccionada > 0
+                                    ? `Pagar y Agendar ($${totalSeleccionado.toFixed(2)} MXN)`
+                                    : 'Confirmar Tutoría Gratuita'}
                                 </button>
                                 <p className="text-center text-xs text-slate-500 mt-4 flex items-center justify-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" /> Registro verificado en UniTutor
+                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Pago retenido hasta finalizar la sesión
                                 </p>
                               </div>
                             </div>
@@ -844,6 +1149,21 @@ function App() {
         <ConstanciaModal
           tutor={constanciaModalTutor}
           onClose={() => setConstanciaModalTutor(null)}
+        />
+      )}
+
+      {checkoutOpen && pendingCheckoutData && (
+        <CheckoutModal
+          isOpen={checkoutOpen}
+          onClose={() => {
+            setCheckoutOpen(false);
+            setPendingCheckoutData(null);
+          }}
+          tutor={selectedTutor}
+          subject={selectedSubject}
+          fechaHora={pendingCheckoutData.fechaHora}
+          onConfirmPayment={handleConfirmPayment}
+          processing={paymentProcessing}
         />
       )}
     </div>

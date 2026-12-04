@@ -112,7 +112,7 @@ export default function NotificationBell({ uid, onNavigate }) {
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-3 w-80 sm:w-96 bg-[#0F172A] border border-slate-700/80 rounded-2xl shadow-2xl z-50 overflow-hidden">
+        <div className="fixed left-3 right-3 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-3 sm:w-96 bg-[#0F172A] border border-slate-700/80 rounded-2xl shadow-2xl z-50 overflow-hidden">
           <div className="px-4 py-3 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-white">Notificaciones</span>
@@ -134,7 +134,7 @@ export default function NotificationBell({ uid, onNavigate }) {
             )}
           </div>
 
-          <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/80">
+          <div className="max-h-[65dvh] sm:max-h-80 overflow-y-auto divide-y divide-slate-800/80">
             {notifications.length === 0 ? (
               <div className="py-8 px-4 text-center">
                 <p className="text-sm text-slate-400">No tienes notificaciones por ahora.</p>

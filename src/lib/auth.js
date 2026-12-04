@@ -1,12 +1,12 @@
 // Autenticación con Firebase Auth (email+password) y perfiles en Cloud Firestore.
 // Formato real de matrícula: UTOM + 4 dígitos + código de carrera (4 letras)
 // Ej: UTOM2024TIID  →  UTOM / 2024 / TIID (Tecnologías de la Información)
-// Todo en mayúsculas. Ajusta INSTITUTION_CODE y CAREER_CODES si cambia el prefijo o los códigos de carrera.
 
 import { auth, db } from './firebase';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -18,7 +18,6 @@ const LOGIN_ROLE_STORAGE_KEY = 'unitutor_login_role';
 export const DEFAULT_ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL || 'admin@utom.edu.mx';
 export const DEFAULT_ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
 
-// Código de 4 letras embebido en la matrícula para cada carrera.
 export const CAREER_CODES = {
   it: 'TIID',
   bio: 'BIIO',
@@ -126,23 +125,32 @@ export async function registerUser({ name, matricula, career, email, password })
   if (passwordError) throw new Error(passwordError);
 
   const normalizedMatricula = matricula.trim().toUpperCase();
+  const cleanEmail = email.trim();
 
   try {
-    const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
     const user = userCredential.user;
 
     const profileData = {
       matricula: normalizedMatricula,
       name: name.trim(),
       career_id: career,
-      email: email.trim(),
+      email: cleanEmail,
       role: 'student',
     };
 
     await setDoc(doc(db, 'profiles', user.uid), profileData);
     setStoredRole('student');
 
-    return toSession(profileData, 'student');
+    // Enviar enlace de verificación y mantener sesión activa en espera
+    await sendEmailVerification(user, {
+      url: window.location.origin,
+    });
+
+    return {
+      requiresVerification: true,
+      email: cleanEmail,
+    };
   } catch (error) {
     if (error.code === 'auth/email-already-in-use') {
       throw new Error('Ya existe una cuenta registrada con ese correo.');
@@ -162,14 +170,51 @@ export async function loginUser({ email, password }) {
   const passwordError = validatePassword(password);
   if (passwordError) throw new Error(passwordError);
 
+  const cleanEmail = email.trim();
+
+  let userCredential;
   try {
-    const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-    setStoredRole('student');
-    const profile = await fetchProfile(userCredential.user.uid);
-    return toSession(profile, 'student');
+    userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
   } catch {
     throw new Error('Correo o contraseña incorrectas.');
   }
+
+  const user = userCredential.user;
+  await user.reload();
+  setStoredRole('student');
+
+  if (!user.emailVerified) {
+    return {
+      requiresVerification: true,
+      email: cleanEmail,
+    };
+  }
+
+  const profile = await fetchProfile(user.uid);
+  return toSession(profile, 'student');
+}
+
+// Reenvía el correo de verificación usando la sesión que quedó en espera
+export async function resendCurrentUserVerification() {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('No hay una sesión pendiente de verificación.');
+  }
+  await sendEmailVerification(user, {
+    url: window.location.origin,
+  });
+}
+
+// Comprueba si el usuario actual ya confirmó su correo en Gmail
+export async function checkCurrentUserVerified() {
+  const user = auth.currentUser;
+  if (!user) return null;
+
+  await user.reload();
+  if (!user.emailVerified) return null;
+
+  const profile = await fetchProfile(user.uid);
+  return toSession(profile, 'student');
 }
 
 export async function loginAdmin({ email, password }) {
@@ -185,7 +230,6 @@ export async function loginAdmin({ email, password }) {
   try {
     userCredential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
   } catch {
-    // Si usa las credenciales de administrador por defecto y aún no existe en Firebase Auth, se inicializa automáticamente
     const isDefaultAdmin =
       normalizedEmail === DEFAULT_ADMIN_EMAIL.toLowerCase() && password === DEFAULT_ADMIN_PASSWORD;
 
@@ -241,11 +285,21 @@ export async function getSession() {
         resolve(null);
         return;
       }
+
+      const isAdminStored = getStoredRole() === 'admin';
+      if (!user.emailVerified && !isAdminStored) {
+        resolve({
+          requiresVerification: true,
+          email: user.email || '',
+        });
+        return;
+      }
+
       try {
         const profile = await fetchProfile(user.uid);
         resolve(toSession(profile));
       } catch {
-        if (getStoredRole() === 'admin') {
+        if (isAdminStored) {
           resolve(
             toSession(
               {
@@ -272,11 +326,21 @@ export function onAuthStateChange(callback) {
       callback(null);
       return;
     }
+
+    const isAdminStored = getStoredRole() === 'admin';
+    if (!user.emailVerified && !isAdminStored) {
+      callback({
+        requiresVerification: true,
+        email: user.email || '',
+      });
+      return;
+    }
+
     try {
       const profile = await fetchProfile(user.uid);
       callback(toSession(profile));
     } catch {
-      if (getStoredRole() === 'admin') {
+      if (isAdminStored) {
         callback(
           toSession(
             {
