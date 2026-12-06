@@ -34,6 +34,7 @@ import {
   updateDoc,
   getDoc,
   serverTimestamp,
+  onSnapshot,
 } from 'firebase/firestore';
 import {
   careers,
@@ -41,6 +42,14 @@ import {
   getSubjectsByCareerAndSemester,
 } from '../lib/catalogData';
 import { obtenerEstadoSalaVideollamada } from '../lib/dateUtils';
+
+const ETIQUETAS_ESTADO_ALUMNO = {
+  pendiente: 'Pendiente',
+  confirmada: 'Aceptada',
+  rechazada: 'Rechazada',
+  cancelada: 'Cancelada',
+  completada: 'Completada',
+};
 import ConstanciaModal from './ConstanciaModal';
 import VideoCallModal from './VideoCallModal';
 
@@ -229,9 +238,8 @@ function FormularioSolicitudTutor({ onBack, session }) {
       getDoc(doc(db, 'profiles', user.uid)),
       getDocs(collection(db, 'subjects')),
       getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', user.uid))),
-      getDocs(query(collection(db, 'bookings'), where('estudiante_id', '==', user.uid))),
     ])
-      .then(([reqSnap, profileSnap, subjectsSnap, tutorBookingsSnap, studentBookingsSnap]) => {
+      .then(([reqSnap, profileSnap, subjectsSnap, tutorBookingsSnap]) => {
         if (!active) return;
 
         const subs = [];
@@ -246,11 +254,6 @@ function FormularioSolicitudTutor({ onBack, session }) {
         tutorBookingsSnap.forEach((d) => bTutorList.push({ id: d.id, ...d.data() }));
         bTutorList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
         setAsesoriasRecibidas(bTutorList);
-
-        const bStudentList = [];
-        studentBookingsSnap.forEach((d) => bStudentList.push({ id: d.id, ...d.data() }));
-        bStudentList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-        setMisAsesoriasAgendadas(bStudentList);
 
         if (profileSnap.exists()) {
           const p = profileSnap.data();
@@ -282,6 +285,27 @@ function FormularioSolicitudTutor({ onBack, session }) {
     return () => {
       active = false;
     };
+  }, []);
+
+  // Asesorías que el alumno agendó: escucha en tiempo real para reflejar
+  // al instante cuando el tutor acepta o rechaza la solicitud.
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) return undefined;
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'bookings'), where('estudiante_id', '==', user.uid)),
+      (snap) => {
+        const list = [];
+        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setMisAsesoriasAgendadas(list);
+      },
+      () => {
+        // Ignorar errores de red del listener
+      }
+    );
+    return unsubscribe;
   }, []);
 
   const handleResponderAsesoria = async (bookingId, nuevoEstado) => {
@@ -718,9 +742,16 @@ function FormularioSolicitudTutor({ onBack, session }) {
                           : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
                       }`}
                     >
-                      {booking.estado || 'pendiente'}
+                      {ETIQUETAS_ESTADO_ALUMNO[booking.estado || 'pendiente'] || booking.estado}
                     </span>
                   </div>
+
+                  {(booking.estado || 'pendiente') === 'pendiente' && (
+                    <div className="w-full flex items-center gap-1.5 bg-amber-500/5 border border-amber-500/20 text-amber-300/90 text-[11px] py-2 px-3 rounded-xl">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Esperando a que el tutor acepte tu solicitud.</span>
+                    </div>
+                  )}
 
                   {isConfirmada &&
                     (estadoSala?.disponible ? (

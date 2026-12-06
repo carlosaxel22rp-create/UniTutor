@@ -31,6 +31,7 @@ import {
   semesters,
   getSubjectsByCareerAndSemester,
   getDynamicTutorsForSubject,
+  SUBJECT_FALLBACK_IMAGE,
 } from './lib/catalogData';
 
 const DEFAULT_DAYS = ['Lunes', 'Miércoles', 'Viernes'];
@@ -561,6 +562,11 @@ function App() {
                                       alt={subject.name}
                                       className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 opacity-80 group-hover:opacity-100"
                                       loading="lazy"
+                                      onError={(e) => {
+                                        if (e.currentTarget.dataset.fallback) return;
+                                        e.currentTarget.dataset.fallback = '1';
+                                        e.currentTarget.src = SUBJECT_FALLBACK_IMAGE;
+                                      }}
                                     />
                                   </div>
                                   <div className="p-4 flex-1 flex flex-col justify-between">
@@ -801,13 +807,16 @@ function App() {
                                 )}
 
                                 {bookingSuccess && (
-                                  <div className="mb-4 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs rounded-xl p-3.5 space-y-1">
-                                    <p className="font-bold flex items-center gap-1.5">
-                                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                                      ¡Tutoría virtual agendada con éxito!
+                                  <div className="mb-4 bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs rounded-xl p-3.5 space-y-1">
+                                    <p className="font-bold flex items-center gap-1.5 text-amber-400">
+                                      <Clock className="w-4 h-4 shrink-0" />
+                                      Solicitud enviada • Pendiente de aceptación
                                     </p>
                                     <p className="text-slate-300">
                                       {bookingSuccess.fechaHora} (Modalidad {bookingSuccess.modalidad})
+                                    </p>
+                                    <p className="text-slate-400">
+                                      Tu tutoría quedará confirmada cuando el tutor la acepte. Te avisaremos con una notificación.
                                     </p>
                                     <p className="text-[11px] text-slate-400 font-mono">
                                       Folio: {bookingSuccess.bookingId}
@@ -821,7 +830,7 @@ function App() {
                                   onClick={handleConfirmBooking}
                                   className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold py-4 rounded-xl shadow-lg shadow-orange-500/20 transition-all flex justify-center items-center gap-2"
                                 >
-                                  {bookingLoading ? 'Agendando...' : 'Confirmar Tutoría Virtual'}
+                                  {bookingLoading ? 'Enviando solicitud...' : 'Solicitar Tutoría Virtual'}
                                 </button>
                                 <p className="text-center text-xs text-slate-500 mt-4 flex items-center justify-center gap-1">
                                   <CheckCircle2 className="w-3 h-3" /> Registro verificado en UniTutor
