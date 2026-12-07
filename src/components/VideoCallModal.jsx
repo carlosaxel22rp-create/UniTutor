@@ -11,8 +11,12 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { auth } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
+import { doc, updateDoc } from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
+import { apiRequest, hasApiBackend } from '../lib/api';
+
+// Límite seguro para guardar la captura dentro del documento (Firestore admite 1 MiB por documento)
+const MAX_EVIDENCIA_CHARS = 900000;
 
 function comprimirCapturaBase64(file) {
   return new Promise((resolve, reject) => {
@@ -76,10 +80,20 @@ function VideoCallModal({ booking, userName, onClose }) {
     if (asistenciaRegistradaRef.current || !booking?.id) return;
     asistenciaRegistradaRef.current = true;
     try {
-      await apiRequest('/api/bookings/asistencia', 'POST', {
-        booking_id: booking.id,
-        rol: isTutor ? 'tutor' : 'estudiante',
-      });
+      if (!hasApiBackend()) {
+        const ahoraIso = new Date().toISOString();
+        await updateDoc(
+          doc(db, 'bookings', booking.id),
+          isTutor
+            ? { tutor_joined: true, tutor_entro_sala: true, tutor_joined_at: ahoraIso }
+            : { student_joined: true, estudiante_entro_sala: true, student_joined_at: ahoraIso }
+        );
+      } else {
+        await apiRequest('/api/bookings/asistencia', 'POST', {
+          booking_id: booking.id,
+          rol: isTutor ? 'tutor' : 'estudiante',
+        });
+      }
       setAsistenciaStatus('Asistencia registrada automáticamente');
     } catch {
       asistenciaRegistradaRef.current = false;
@@ -200,12 +214,26 @@ function VideoCallModal({ booking, userName, onClose }) {
     setEvidenciaMsg('');
 
     try {
-      await apiRequest('/api/bookings/evidencia', 'POST', {
-        booking_id: booking.id,
-        tipo_evidencia: tipoEvidencia,
-        captura_base64: previewCaptura,
-        notas: notasEvidencia,
-      });
+      if (!hasApiBackend()) {
+        if (previewCaptura.length > MAX_EVIDENCIA_CHARS) {
+          throw new Error('La captura es demasiado pesada. Usa una imagen más pequeña o recórtala.');
+        }
+        const ahoraIso = new Date().toISOString();
+        await updateDoc(doc(db, 'bookings', booking.id), {
+          evidencia_captura: previewCaptura,
+          evidencia_tipo: tipoEvidencia,
+          evidencia_notas: notasEvidencia.trim(),
+          evidencia_subida_en: ahoraIso,
+          updated_at: ahoraIso,
+        });
+      } else {
+        await apiRequest('/api/bookings/evidencia', 'POST', {
+          booking_id: booking.id,
+          tipo_evidencia: tipoEvidencia,
+          captura_base64: previewCaptura,
+          notas: notasEvidencia,
+        });
+      }
       setEvidenciaMsg(
         'Evidencia guardada. Podrás liberar el pago retenido al finalizar la hora de la sesión.'
       );

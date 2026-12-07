@@ -19,9 +19,18 @@ import {
   Menu,
   X,
 } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import {
+  collection,
+  getDocs,
+  query,
+  where,
+  doc,
+  setDoc,
+  addDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
 import { db, auth } from './lib/firebase';
-import { apiRequest } from './lib/api';
+import { apiRequest, hasApiBackend } from './lib/api';
 import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
 import MisAsesoriasView from './components/MisAsesoriasView';
@@ -30,7 +39,7 @@ import ConstanciaModal from './components/ConstanciaModal';
 import NotificationBell from './components/NotificationBell';
 import CheckoutModal from './components/CheckoutModal';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
-import { obtenerProximaFechaDia } from './lib/dateUtils';
+import { obtenerProximaFechaDia, combinarFechaYHora } from './lib/dateUtils';
 import {
   careers,
   semesters,
@@ -328,6 +337,99 @@ function App() {
     setBookingSuccess(null);
   };
 
+  // ---------- Reservas directas en Firestore (modo Firebase Hosting, sin VITE_API_URL) ----------
+  const calcularMontosReserva = () => {
+    const montoTutor = Number(selectedTutor?.tarifa_hora ?? 80);
+    const comision = montoTutor > 0 ? Number((montoTutor * 0.1).toFixed(2)) : 0;
+    const total = Number((montoTutor + comision).toFixed(2));
+    return { montoTutor, comision, total };
+  };
+
+  const crearReservaEnFirestore = async ({ fechaHora, estadoPago, pago = {} }) => {
+    const user = auth.currentUser;
+    if (!user) throw new Error('Debes iniciar sesión para agendar una asesoría.');
+
+    const tutorId = String(selectedTutor.tutorUid || selectedTutor.id || selectedTutor.uniqueId);
+    if (tutorId === user.uid) {
+      throw new Error('No puedes agendar una asesoría contigo mismo.');
+    }
+
+    // Evita reservar un horario que el tutor ya tiene ocupado
+    const choquesSnap = await getDocs(
+      query(
+        collection(db, 'bookings'),
+        where('tutor_id', '==', tutorId),
+        where('fecha_hora', '==', fechaHora)
+      )
+    );
+    const ocupado = choquesSnap.docs.some((d) =>
+      ['pendiente', 'confirmada', 'aceptada'].includes(d.data().estado)
+    );
+    if (ocupado) throw new Error('Ese horario ya está ocupado. Elige otra fecha u hora.');
+
+    const { montoTutor, comision, total } = calcularMontosReserva();
+    const subjectId = String(selectedSubject.id || selectedSubject.name);
+    const studentName = session.name || user.email || 'Estudiante UTOM';
+    const infoDia = buildDynamicDaysForTutor(selectedTutor).find(
+      (d) => d.etiqueta === selectedDay
+    );
+    const fechaSesion = infoDia ? combinarFechaYHora(infoDia.fechaObj, selectedHour) : null;
+
+    const bookingRef = doc(collection(db, 'bookings'));
+    const folio = `UNI-${bookingRef.id.slice(0, 6).toUpperCase()}`;
+
+    await setDoc(bookingRef, {
+      student_id: user.uid,
+      student_name: studentName,
+      // Campos usados por "Mis asesorías", las reglas y el backend
+      estudiante_id: user.uid,
+      estudiante_nombre: studentName,
+      estudiante_matricula: session.matricula || '',
+      tutor_id: tutorId,
+      tutor_name: selectedTutor.name || 'Tutor',
+      subject_id: subjectId,
+      subject_name: selectedSubject.name,
+      fecha_hora: fechaHora,
+      fecha_sesion_iso:
+        fechaSesion && !Number.isNaN(fechaSesion.getTime()) ? fechaSesion.toISOString() : '',
+      modalidad: 'Virtual',
+      tarifa_tutor: montoTutor,
+      monto_tutor: montoTutor,
+      comision_plataforma: comision,
+      monto_total: total,
+      estado: 'pendiente',
+      estado_pago: estadoPago,
+      folio,
+      tutor_entro_sala: false,
+      estudiante_entro_sala: false,
+      recordatorio_24h_enviado: false,
+      recordatorio_1h_enviado: false,
+      created_at: new Date().toISOString(),
+      ...pago,
+    });
+
+    // Aviso al tutor en la campanita; si falla, la reserva ya quedó guardada
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        user_id: tutorId,
+        booking_id: bookingRef.id,
+        title:
+          estadoPago === 'retenido_garantia'
+            ? `Nueva asesoría pagada en garantía (${folio})`
+            : `Nueva asesoría solicitada (${folio})`,
+        message: `${studentName} agendó una asesoría contigo de ${selectedSubject.name} (${fechaHora}).`,
+        type: 'booking_new',
+        route: '/?view=asesorias',
+        read: false,
+        created_at: serverTimestamp(),
+      });
+    } catch (notifErr) {
+      console.warn('No se pudo notificar al tutor:', notifErr);
+    }
+
+    return { bookingId: bookingRef.id, folio, total };
+  };
+
   const handleConfirmBooking = async () => {
     if (!selectedTutor || !selectedSubject) return;
     if (!selectedDay) {
@@ -343,12 +445,40 @@ function App() {
     setBookingError('');
     setBookingSuccess(null);
 
+    const fechaHora = `${selectedDay} - ${selectedHour}`;
+
     try {
+      if (!hasApiBackend()) {
+        const { montoTutor, comision, total } = calcularMontosReserva();
+
+        if (montoTutor <= 0) {
+          const { folio } = await crearReservaEnFirestore({ fechaHora, estadoPago: 'gratuito' });
+          setBookingSuccess({
+            bookingId: folio,
+            fechaHora,
+            modalidad: 'Virtual',
+            estadoPago: 'Gratuita ($0.00 MXN)',
+          });
+          return;
+        }
+
+        // De pago: la reserva se guarda al confirmar el pago en el modal
+        setPendingCheckoutData({
+          bookingId: null,
+          folio: null,
+          fechaHora,
+          montoTutor,
+          comisionPlataforma: comision,
+          montoTotal: total,
+        });
+        setCheckoutOpen(true);
+        return;
+      }
+
       const tutorId = String(
         selectedTutor.tutorUid || selectedTutor.id || selectedTutor.uniqueId
       );
       const subjectId = String(selectedSubject.id || selectedSubject.name);
-      const fechaHora = `${selectedDay} - ${selectedHour}`;
       const tarifaTutor = Number(selectedTutor.tarifa_hora ?? 80);
 
       const result = await apiRequest('/api/bookings', 'POST', {
@@ -391,6 +521,31 @@ function App() {
 
     setPaymentProcessing(true);
     try {
+      if (!hasApiBackend()) {
+        const referencia = `ESCROW-${Date.now()}`;
+        const pago = {
+          metodo_pago: paymentData.metodo_pago || 'tarjeta_credito_debito',
+          referencia_pago: referencia,
+          pago_simulado: true,
+          ...(paymentData.ultimos_4 ? { ultimos_4: paymentData.ultimos_4 } : {}),
+        };
+        const { folio, total } = await crearReservaEnFirestore({
+          fechaHora: pendingCheckoutData.fechaHora,
+          estadoPago: 'retenido_garantia',
+          pago,
+        });
+
+        setCheckoutOpen(false);
+        setPendingCheckoutData(null);
+        setBookingSuccess({
+          bookingId: folio,
+          fechaHora: pendingCheckoutData.fechaHora,
+          modalidad: 'Virtual',
+          estadoPago: `Retenido en garantía ($${total.toFixed(2)} MXN · Ref: ${referencia})`,
+        });
+        return;
+      }
+
       const res = await apiRequest('/api/payments/create-checkout', 'POST', {
         booking_id: pendingCheckoutData.bookingId,
         materia: selectedSubject.name,
@@ -1164,6 +1319,7 @@ function App() {
           fechaHora={pendingCheckoutData.fechaHora}
           onConfirmPayment={handleConfirmPayment}
           processing={paymentProcessing}
+          stripeEnabled={hasApiBackend()}
         />
       )}
     </div>

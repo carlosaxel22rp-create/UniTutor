@@ -22,10 +22,14 @@ import {
   getDocs,
   doc,
   setDoc,
+  addDoc,
+  updateDoc,
   deleteDoc,
+  writeBatch,
+  arrayUnion,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
 import ConstanciaModal from './ConstanciaModal';
 import {
   careers,
@@ -174,15 +178,120 @@ function AdminDashboard() {
     };
   }, []);
 
-  // Conectado a FastAPI (transacción atómica en solicitudes_tutor, profiles y tutors)
+  // Sincroniza el rol del alumno en `profiles` y su ficha en `tutors` según el nuevo estado
+  const sincronizarPerfilTutor = async (sol, nuevoEstado) => {
+    const estudianteId = sol.estudiante_id;
+    if (!estudianteId) return;
+
+    const profile = profilesMap[estudianteId];
+    const profileRef = doc(db, 'profiles', estudianteId);
+
+    if (nuevoEstado === 'aprobado') {
+      const nombre = profile?.name || sol.estudiante_nombre || 'Estudiante Tutor';
+      const dias =
+        Array.isArray(sol.dias_disponibles) && sol.dias_disponibles.length > 0
+          ? sol.dias_disponibles
+          : ['Lunes', 'Miércoles', 'Viernes'];
+      const horas =
+        Array.isArray(sol.horarios_disponibles) && sol.horarios_disponibles.length > 0
+          ? sol.horarios_disponibles
+          : [sol.disponibilidad_horaria || '04:00 PM'];
+
+      const batch = writeBatch(db);
+      if (profile && profile.role !== 'admin') {
+        batch.update(profileRef, { role: 'tutor' });
+      }
+      batch.set(
+        doc(db, 'tutors', estudianteId),
+        {
+          uid: estudianteId,
+          name: nombre,
+          age: profile?.age ?? 20,
+          rating: Number(sol.calificacion_materia) || 9.5,
+          reviews: 1,
+          image:
+            profile?.photoURL ||
+            `https://ui-avatars.com/api/?name=${encodeURIComponent(nombre)}&background=0D8ABC&color=fff`,
+          description: sol.descripcion || 'Tutor académico par en UTOM.',
+          tarifa_hora: Number(sol.tarifa_hora ?? 80),
+          subjects: sol.materia_principal ? arrayUnion(sol.materia_principal) : [],
+          days: arrayUnion(...dias),
+          hours: arrayUnion(...horas),
+          modalidad: 'Virtual',
+          matricula: profile?.matricula || sol.estudiante_matricula || '',
+          activo: true,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+      return;
+    }
+
+    // Rechazada o regresada a pendiente: si ya no tiene otra materia aprobada, vuelve a ser estudiante
+    const tieneOtrasAprobadas = solicitudes.some(
+      (s) => s.id !== sol.id && s.estudiante_id === estudianteId && s.estado === 'aprobado'
+    );
+    if (profile?.role === 'tutor' && !tieneOtrasAprobadas) {
+      await updateDoc(profileRef, { role: 'student' });
+    }
+  };
+
+  // Crea la notificación de la campanita (colección `notifications`) para el alumno
+  const notificarResultadoSolicitud = async (sol, nuevoEstado) => {
+    if (!sol.estudiante_id) return;
+    const esAprobado = nuevoEstado === 'aprobado';
+    const nombre =
+      profilesMap[sol.estudiante_id]?.name || sol.estudiante_nombre || 'Estudiante Tutor';
+    const materia = sol.materia_principal || '';
+
+    await addDoc(collection(db, 'notifications'), {
+      user_id: sol.estudiante_id,
+      title: esAprobado
+        ? '¡Tu solicitud de tutor fue aprobada!'
+        : 'Actualización en tu solicitud de tutor',
+      message: esAprobado
+        ? `Felicidades ${nombre}, ya eres tutor par oficial en UniTutor para la materia ${materia}.`
+        : `Tu postulación como tutor para ${materia} fue rechazada por la administración.`,
+      type: esAprobado ? 'tutor_approved' : 'tutor_rejected',
+      route: esAprobado ? '/?view=tutor-panel' : '/',
+      read: false,
+      created_at: serverTimestamp(),
+    });
+  };
+
+  // Actualiza directamente en Firestore (sin backend) para funcionar en Firebase Hosting
   const handleUpdateEstado = async (solicitudId, nuevoEstado) => {
+    if (!['aprobado', 'rechazado', 'pendiente'].includes(nuevoEstado)) return;
+    const sol = solicitudes.find((s) => s.id === solicitudId);
+    if (!sol) {
+      setError('Solicitud no encontrada.');
+      return;
+    }
+
     setUpdatingId(solicitudId);
     setError('');
     try {
-      await apiRequest('/api/admin/solicitudes', 'POST', {
-        solicitud_id: solicitudId,
+      await updateDoc(doc(db, 'solicitudes_tutor', solicitudId), {
         estado: nuevoEstado,
+        revisado_en: new Date().toISOString(),
       });
+
+      // Pasos secundarios: si fallan, el cambio de estado ya quedó guardado
+      const fallos = [];
+      try {
+        await sincronizarPerfilTutor(sol, nuevoEstado);
+      } catch (syncErr) {
+        console.warn('No se pudo sincronizar profiles/tutors:', syncErr);
+        fallos.push('el perfil de tutor');
+      }
+      if (nuevoEstado !== 'pendiente') {
+        try {
+          await notificarResultadoSolicitud(sol, nuevoEstado);
+        } catch (notifErr) {
+          console.warn('No se pudo crear la notificación:', notifErr);
+          fallos.push('la notificación al alumno');
+        }
+      }
 
       const { map, students, reqItems, subjectsFromFirestore, tutorsFromFirestore } =
         await loadFirestoreCollections();
@@ -191,6 +300,14 @@ function AdminDashboard() {
       setSolicitudes(reqItems);
       setDbSubjects(subjectsFromFirestore);
       setDbTutors(tutorsFromFirestore);
+
+      if (fallos.length > 0) {
+        setError(
+          `La solicitud se marcó como "${nuevoEstado}", pero no se pudo actualizar ${fallos.join(
+            ' ni '
+          )}. Revisa las reglas de Firestore.`
+        );
+      }
     } catch (err) {
       setError(err.message || 'No se pudo actualizar el estado de la solicitud.');
     } finally {

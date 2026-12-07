@@ -66,11 +66,51 @@ service cloud.firestore {
           'tutor_id'
         ])
         && data.estudiante_id == request.auth.uid
+        && (!('student_id' in data) || data.student_id == request.auth.uid)
         && isNonEmptyString(data.tutor_id)
+        && data.tutor_id != request.auth.uid
         && isNonEmptyString(data.subject_id)
         && isNonEmptyString(data.fecha_hora)
         && data.modalidad == 'Virtual'
-        && data.estado in ['pendiente', 'confirmada'];
+        && data.estado == 'pendiente'
+        && (!('estado_pago' in data) || data.estado_pago in ['gratuito', 'retenido_garantia'])
+        && (!('monto_total' in data) || ((data.monto_total is int || data.monto_total is float) && data.monto_total >= 0));
+    }
+
+    function bookingData(bookingId) {
+      return get(/databases/$(database)/documents/bookings/$(bookingId)).data;
+    }
+
+    // El estudiante de una reserva puede venir como estudiante_id (backend) o student_id
+    function isBookingStudent(data) {
+      return data.get('estudiante_id', '') == request.auth.uid
+        || data.get('student_id', '') == request.auth.uid;
+    }
+
+    // Cambios que el tutor puede hacer en su reserva (aceptar/rechazar, evidencia, liberar cobro, asistencia)
+    function validTutorBookingUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'estado', 'estado_pago', 'updated_at', 'liberado_en',
+          'sala_videollamada', 'enlace_videollamada',
+          'evidencia_captura', 'evidencia_tipo', 'evidencia_notas', 'evidencia_subida_en',
+          'tutor_joined', 'tutor_joined_at', 'tutor_entro_sala'
+        ])
+        && request.resource.data.estado in [
+          'pendiente', 'confirmada', 'aceptada', 'rechazada', 'cancelada', 'completada', 'inasistencia_alumno'
+        ]
+        && request.resource.data.get('estado_pago', 'gratuito') in [
+          'gratuito', 'pendiente_pago', 'retenido_garantia', 'liberado', 'liberado_tutor', 'reembolsado'
+        ]
+        && (!('evidencia_captura' in request.resource.data)
+          || (request.resource.data.evidencia_captura is string
+            && request.resource.data.evidencia_captura.size() < 900000));
+    }
+
+    // El estudiante solo puede registrar su propia asistencia a la videollamada
+    function validStudentBookingUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'student_joined', 'student_joined_at', 'estudiante_entro_sala', 'updated_at'
+        ]);
     }
 
     // Perfiles de estudiantes y administradores
@@ -130,10 +170,10 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && validBookingCreate(request.resource.data);
       allow update: if isSignedIn() && (
-        isAdmin() ||
-        resource.data.estudiante_id == request.auth.uid ||
-        resource.data.tutor_id == request.auth.uid
-      ) && request.resource.data.estado in ['pendiente', 'confirmada', 'rechazada', 'cancelada', 'completada'];
+        isAdmin()
+        || (resource.data.tutor_id == request.auth.uid && validTutorBookingUpdate())
+        || (isBookingStudent(resource.data) && validStudentBookingUpdate())
+      );
       allow delete: if isAdmin();
     }
 
@@ -150,7 +190,39 @@ service cloud.firestore {
         && resource.data.user_id == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
         && request.resource.data.read == true;
-      allow create, delete: if false;
+      // Creación desde el cliente (modo Firebase Hosting, sin backend):
+      //  - El admin notifica al alumno el resultado de su solicitud de tutor.
+      //  - El alumno notifica al tutor una reserva que él mismo acaba de crear.
+      //  - El tutor notifica al alumno si aceptó o rechazó su reserva.
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['user_id', 'title', 'message', 'type', 'route', 'read', 'created_at', 'booking_id'])
+        && isNonEmptyString(request.resource.data.user_id)
+        && isNonEmptyString(request.resource.data.title)
+        && request.resource.data.message is string
+        && request.resource.data.route is string
+        && request.resource.data.read == false
+        && request.resource.data.created_at == request.time
+        && (
+          (isAdmin() && request.resource.data.type in ['tutor_approved', 'tutor_rejected'])
+          || (
+            request.resource.data.type == 'booking_new'
+            && isNonEmptyString(request.resource.data.booking_id)
+            && exists(/databases/$(database)/documents/bookings/$(request.resource.data.booking_id))
+            && isBookingStudent(bookingData(request.resource.data.booking_id))
+            && bookingData(request.resource.data.booking_id).tutor_id == request.resource.data.user_id
+          )
+          || (
+            request.resource.data.type in ['booking_accepted', 'booking_rejected']
+            && isNonEmptyString(request.resource.data.booking_id)
+            && exists(/databases/$(database)/documents/bookings/$(request.resource.data.booking_id))
+            && bookingData(request.resource.data.booking_id).tutor_id == request.auth.uid
+            && (
+              bookingData(request.resource.data.booking_id).get('estudiante_id', '') == request.resource.data.user_id
+              || bookingData(request.resource.data.booking_id).get('student_id', '') == request.resource.data.user_id
+            )
+          )
+        );
+      allow delete: if false;
     }
   }
 }

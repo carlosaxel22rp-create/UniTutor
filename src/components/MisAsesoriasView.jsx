@@ -16,9 +16,18 @@ import {
   CheckCircle2,
   Upload,
 } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import {
+  collection,
+  getDocs,
+  query,
+  where,
+  doc,
+  updateDoc,
+  addDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
+import { apiRequest, hasApiBackend } from '../lib/api';
 import { obtenerEstadoSalaVideollamada } from '../lib/dateUtils';
 import VideoCallModal from './VideoCallModal';
 
@@ -53,6 +62,14 @@ function comprimirImagen(file) {
     reader.readAsDataURL(file);
   });
 }
+
+// El backend usa 'confirmada' / 'liberado_tutor'; el modo Firestore usa 'aceptada' / 'liberado'
+const esAsesoriaAceptada = (estado) => estado === 'confirmada' || estado === 'aceptada';
+const esPagoLiberadoTutor = (estadoPago) =>
+  estadoPago === 'liberado' || estadoPago === 'liberado_tutor';
+
+// Límite seguro para guardar la captura dentro del documento (Firestore admite 1 MiB por documento)
+const MAX_EVIDENCIA_CHARS = 900000;
 
 function verificarHoraTerminada(booking, ahora) {
   if (!booking?.fecha_sesion_iso) return true;
@@ -127,7 +144,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           if (item.estado === 'pendiente') pendientes += 1;
           const monto = Number(item.monto_tutor || 0);
           if (item.estado_pago === 'retenido_garantia') retenido += monto;
-          if (item.estado_pago === 'liberado_tutor') {
+          if (esPagoLiberadoTutor(item.estado_pago)) {
             disponible += monto;
             liquidadas += 1;
           }
@@ -142,7 +159,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           saldo_disponible: disponible,
           sesiones_liquidadas: liquidadas,
         });
-        cargarWallet(user.uid);
+        if (hasApiBackend()) cargarWallet(user.uid);
 
         const bStudentList = [];
         studentSnap.forEach((d) => bStudentList.push({ id: d.id, ...d.data() }));
@@ -159,38 +176,93 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
     };
   }, [onPendingCountChange]);
 
-  const handleResponderAsesoria = async (bookingId, nuevoEstado) => {
+  // Notificación al estudiante cuando el tutor responde su solicitud
+  const notificarEstudianteRespuesta = async (booking, aceptada) => {
+    const studentId = booking.estudiante_id || booking.student_id;
+    if (!studentId) return;
+    const materia = booking.subject_name || booking.subject_id || 'tu asesoría';
+    const folio = booking.folio || `UNI-${booking.id.slice(0, 6).toUpperCase()}`;
+    const tutorNombre = session?.name || 'Tu tutor';
+    const avisoReembolso =
+      booking.estado_pago === 'retenido_garantia' ? ' Tu pago en garantía será reembolsado.' : '';
+    await addDoc(collection(db, 'notifications'), {
+      user_id: studentId,
+      booking_id: booking.id,
+      title: aceptada
+        ? `Tu asesoría fue aceptada (${folio})`
+        : `Tu asesoría fue rechazada (${folio})`,
+      message: aceptada
+        ? `${tutorNombre} aceptó tu asesoría de ${materia} (${booking.fecha_hora}). La sala se habilita 30 minutos antes.`
+        : `${tutorNombre} no podrá impartir tu asesoría de ${materia} (${booking.fecha_hora}).${avisoReembolso}`,
+      type: aceptada ? 'booking_accepted' : 'booking_rejected',
+      route: '/?view=asesorias',
+      read: false,
+      created_at: serverTimestamp(),
+    });
+  };
+
+  const handleResponderAsesoria = async (booking, aceptar) => {
+    const bookingId = booking.id;
     setBookingActionId(bookingId);
     setActionError('');
     setActionSuccess('');
     try {
-      const resp = await apiRequest('/api/bookings/gestionar', 'POST', {
-        booking_id: bookingId,
-        estado: nuevoEstado,
-      });
+      let cambios;
+
+      if (!hasApiBackend()) {
+        const salaVideollamada =
+          booking.sala_videollamada || `UniTutor-UTOM-${bookingId.slice(0, 8)}`;
+        let extras = {};
+        if (aceptar) {
+          extras = {
+            sala_videollamada: salaVideollamada,
+            enlace_videollamada:
+              booking.enlace_videollamada || `https://meet.jit.si/${salaVideollamada}`,
+          };
+        } else if (booking.estado_pago === 'retenido_garantia') {
+          extras = { estado_pago: 'reembolsado' };
+        }
+        cambios = {
+          estado: aceptar ? 'aceptada' : 'rechazada',
+          updated_at: new Date().toISOString(),
+          ...extras,
+        };
+        await updateDoc(doc(db, 'bookings', bookingId), cambios);
+
+        // Si la notificación falla, la respuesta ya quedó guardada
+        try {
+          await notificarEstudianteRespuesta(booking, aceptar);
+        } catch (notifErr) {
+          console.warn('No se pudo notificar al estudiante:', notifErr);
+        }
+      } else {
+        const nuevoEstado = aceptar ? 'confirmada' : 'rechazada';
+        const resp = await apiRequest('/api/bookings/gestionar', 'POST', {
+          booking_id: bookingId,
+          estado: nuevoEstado,
+        });
+        cambios = { estado: nuevoEstado };
+        if (nuevoEstado === 'rechazada' && booking.estado_pago === 'retenido_garantia') {
+          cambios.estado_pago = 'reembolsado';
+        }
+        if (resp?.fecha_sesion_iso) cambios.fecha_sesion_iso = resp.fecha_sesion_iso;
+        if (resp?.sala_videollamada) cambios.sala_videollamada = resp.sala_videollamada;
+        if (resp?.enlace_videollamada) cambios.enlace_videollamada = resp.enlace_videollamada;
+      }
 
       setAsesoriasRecibidas((prev) => {
         const updated = prev.map((item) =>
-          item.id === bookingId
-            ? {
-                ...item,
-                estado: nuevoEstado,
-                estado_pago:
-                  nuevoEstado === 'rechazada' && item.estado_pago === 'retenido_garantia'
-                    ? 'reembolsado'
-                    : item.estado_pago,
-                fecha_sesion_iso: resp?.fecha_sesion_iso || item.fecha_sesion_iso,
-                sala_videollamada: resp?.sala_videollamada || item.sala_videollamada,
-                enlace_videollamada: resp?.enlace_videollamada || item.enlace_videollamada,
-              }
-            : item
+          item.id === bookingId ? { ...item, ...cambios } : item
         );
         if (onPendingCountChange) {
           onPendingCountChange(updated.filter((b) => b.estado === 'pendiente').length);
         }
         return updated;
       });
-      if (auth.currentUser) cargarWallet(auth.currentUser.uid);
+      setActionSuccess(
+        aceptar ? 'Asesoría aceptada. Se notificó al estudiante.' : 'Asesoría rechazada.'
+      );
+      if (hasApiBackend() && auth.currentUser) cargarWallet(auth.currentUser.uid);
     } catch (err) {
       setActionError(err.message || 'No se pudo actualizar el estado de la asesoría.');
     } finally {
@@ -203,24 +275,42 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
     setActionError('');
     setActionSuccess('');
     try {
-      const res = await apiRequest('/api/bookings/liberar-pago', 'POST', {
-        booking_id: booking.id,
-      });
+      let cambios;
+      let montoLiberado = Number(booking.monto_tutor ?? booking.tarifa_tutor ?? 0);
+
+      if (!hasApiBackend()) {
+        if (!booking.evidencia_captura) {
+          throw new Error('Sube la evidencia de la sesión antes de liberar el cobro.');
+        }
+        const ahoraIso = new Date().toISOString();
+        cambios = {
+          estado: 'completada',
+          estado_pago: 'liberado',
+          liberado_en: ahoraIso,
+          updated_at: ahoraIso,
+        };
+        await updateDoc(doc(db, 'bookings', booking.id), cambios);
+      } else {
+        const res = await apiRequest('/api/bookings/liberar-pago', 'POST', {
+          booking_id: booking.id,
+        });
+        cambios = { estado: res.estado || 'completada', estado_pago: 'liberado_tutor' };
+        montoLiberado = Number(res.monto_liberado || montoLiberado);
+      }
 
       setAsesoriasRecibidas((prev) =>
-        prev.map((item) =>
-          item.id === booking.id
-            ? {
-                ...item,
-                estado: res.estado || 'completada',
-                estado_pago: 'liberado_tutor',
-              }
-            : item
-        )
+        prev.map((item) => (item.id === booking.id ? { ...item, ...cambios } : item))
       );
-      if (auth.currentUser) await cargarWallet(auth.currentUser.uid);
+      // Mueve el monto de saldo retenido a saldo disponible en la billetera local
+      setWallet((prev) => ({
+        ...prev,
+        saldo_retenido: Math.max(0, Number(prev.saldo_retenido || 0) - montoLiberado),
+        saldo_disponible: Number(prev.saldo_disponible || 0) + montoLiberado,
+        sesiones_liquidadas: Number(prev.sesiones_liquidadas || 0) + 1,
+      }));
+      if (hasApiBackend() && auth.currentUser) await cargarWallet(auth.currentUser.uid);
       setActionSuccess(
-        `¡Pago liberado! Se acreditaron $${Number(res.monto_liberado || booking.monto_tutor || 0).toFixed(2)} MXN a tu saldo disponible.`
+        `¡Pago liberado! Se acreditaron $${montoLiberado.toFixed(2)} MXN a tu saldo disponible.`
       );
     } catch (err) {
       setActionError(err.message || 'No se pudo liberar el pago todavía.');
@@ -250,12 +340,26 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
     setSavingEvidencia(true);
     setActionError('');
     try {
-      await apiRequest('/api/bookings/evidencia', 'POST', {
-        booking_id: evidenciaModalBooking.id,
-        tipo_evidencia: evidenciaTipo,
-        captura_base64: evidenciaCaptura,
-        notas: evidenciaNotas,
-      });
+      if (!hasApiBackend()) {
+        if (evidenciaCaptura.length > MAX_EVIDENCIA_CHARS) {
+          throw new Error('La captura es demasiado pesada. Usa una imagen más pequeña o recórtala.');
+        }
+        const ahoraIso = new Date().toISOString();
+        await updateDoc(doc(db, 'bookings', evidenciaModalBooking.id), {
+          evidencia_captura: evidenciaCaptura,
+          evidencia_tipo: evidenciaTipo,
+          evidencia_notas: evidenciaNotas.trim(),
+          evidencia_subida_en: ahoraIso,
+          updated_at: ahoraIso,
+        });
+      } else {
+        await apiRequest('/api/bookings/evidencia', 'POST', {
+          booking_id: evidenciaModalBooking.id,
+          tipo_evidencia: evidenciaTipo,
+          captura_base64: evidenciaCaptura,
+          notas: evidenciaNotas,
+        });
+      }
 
       setAsesoriasRecibidas((prev) =>
         prev.map((item) =>
@@ -380,7 +484,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
             <div className="space-y-3">
               {asesoriasRecibidas.map((booking) => {
                 const isPendiente = booking.estado === 'pendiente';
-                const isConfirmada = booking.estado === 'confirmada';
+                const isConfirmada = esAsesoriaAceptada(booking.estado);
                 const isCompletada =
                   booking.estado === 'completada' || booking.estado === 'inasistencia_alumno';
                 const isProcessing = bookingActionId === booking.id;
@@ -389,7 +493,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
                   : null;
 
                 const esPagoRetenido = booking.estado_pago === 'retenido_garantia';
-                const esPagoLiberado = booking.estado_pago === 'liberado_tutor';
+                const esPagoLiberado = esPagoLiberadoTutor(booking.estado_pago);
                 const tieneEvidencia = Boolean(booking.evidencia_captura);
                 const horaTerminada = verificarHoraTerminada(booking, ahoraTick);
 
@@ -448,7 +552,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
                             <button
                               type="button"
                               disabled={isProcessing}
-                              onClick={() => handleResponderAsesoria(booking.id, 'confirmada')}
+                              onClick={() => handleResponderAsesoria(booking, true)}
                               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition-colors"
                             >
                               <Check className="w-4 h-4" />
@@ -457,7 +561,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
                             <button
                               type="button"
                               disabled={isProcessing}
-                              onClick={() => handleResponderAsesoria(booking.id, 'rechazada')}
+                              onClick={() => handleResponderAsesoria(booking, false)}
                               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 bg-red-500/15 hover:bg-red-500 text-red-400 hover:text-white border border-red-500/30 disabled:opacity-50 text-xs font-bold px-3.5 py-2.5 rounded-xl transition-colors"
                             >
                               <X className="w-4 h-4" />
@@ -574,7 +678,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {misAsesoriasAgendadas.map((booking) => {
               const folio = booking.folio || `UNI-${booking.id.slice(0, 6).toUpperCase()}`;
-              const isConfirmada = booking.estado === 'confirmada';
+              const isConfirmada = esAsesoriaAceptada(booking.estado);
               const estadoSala = isConfirmada
                 ? obtenerEstadoSalaVideollamada(booking, ahoraTick)
                 : null;

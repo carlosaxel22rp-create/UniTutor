@@ -19,7 +19,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { db, auth } from '../lib/firebase';
-import { apiRequest } from '../lib/api';
+import { apiRequest, hasApiBackend } from '../lib/api';
 import {
   collection,
   addDoc,
@@ -458,12 +458,15 @@ function FormularioSolicitudTutor({ onBack, session }) {
       const docRef = await addDoc(collection(db, 'solicitudes_tutor'), newDocData);
       setMisSolicitudes((prev) => [{ id: docRef.id, ...newDocData }, ...prev]);
 
-      apiRequest('/api/solicitudes/notificar-admin', 'POST', {
-        solicitud_id: docRef.id,
-        materia_principal: materiaTrimmed,
-      }).catch((notifErr) => {
-        console.warn('No se pudo enviar la alerta al administrador:', notifErr);
-      });
+      // El aviso por correo al admin requiere el backend; la solicitud ya quedó guardada en Firestore
+      if (hasApiBackend()) {
+        apiRequest('/api/solicitudes/notificar-admin', 'POST', {
+          solicitud_id: docRef.id,
+          materia_principal: materiaTrimmed,
+        }).catch((notifErr) => {
+          console.warn('No se pudo enviar la alerta al administrador:', notifErr);
+        });
+      }
 
       setSuccess(true);
       resetForm();

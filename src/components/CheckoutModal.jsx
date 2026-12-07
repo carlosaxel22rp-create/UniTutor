@@ -47,6 +47,7 @@ export default function CheckoutModal({
   fechaHora,
   onConfirmPayment,
   processing,
+  stripeEnabled = true,
 }) {
   const [titular, setTitular] = useState('');
   const [numeroTarjeta, setNumeroTarjeta] = useState('');
@@ -181,26 +182,30 @@ export default function CheckoutModal({
             </p>
           </div>
 
-          {/* Opción directa con pasarela oficial de Stripe (Sandbox) */}
-          <button
-            type="button"
-            disabled={processing}
-            onClick={handleStripeRedirect}
-            className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl shadow-lg shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 text-sm"
-          >
-            <ExternalLink className="w-4 h-4" />
-            {processing
-              ? 'Conectando con Stripe...'
-              : `Pagar con Stripe Checkout ($${totalMxn.toFixed(2)} MXN)`}
-          </button>
+          {/* Opción directa con pasarela oficial de Stripe (requiere backend con VITE_API_URL) */}
+          {stripeEnabled && (
+            <>
+            <button
+              type="button"
+              disabled={processing}
+              onClick={handleStripeRedirect}
+              className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl shadow-lg shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 text-sm"
+            >
+              <ExternalLink className="w-4 h-4" />
+              {processing
+                ? 'Conectando con Stripe...'
+                : `Pagar con Stripe Checkout ($${totalMxn.toFixed(2)} MXN)`}
+            </button>
 
-          <div className="relative flex items-center py-1">
-            <div className="flex-grow border-t border-slate-700" />
-            <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-500">
-              o captura tarjeta aquí
-            </span>
-            <div className="flex-grow border-t border-slate-700" />
-          </div>
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-slate-700" />
+              <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-500">
+                o captura tarjeta aquí
+              </span>
+              <div className="flex-grow border-t border-slate-700" />
+            </div>
+            </>
+          )}
 
           {/* Botón rápido de tarjeta de prueba */}
           <div className="flex justify-end">
