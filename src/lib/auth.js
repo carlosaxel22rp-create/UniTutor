@@ -121,12 +121,16 @@ function isFreshRegistrationPending(user) {
 }
 
 function toSession(profile, forcedRole) {
-  const resolvedRole = forcedRole || getStoredRole() || profile.role || 'student';
+  let resolvedRole = forcedRole || getStoredRole() || profile.role || 'student';
+  // El login de estudiante guarda 'student'; un perfil con rol 'tutor' entra a su panel de tutor.
+  if (resolvedRole === 'student' && profile.role === 'tutor') resolvedRole = 'tutor';
   return {
+    id: profile.id,
     matricula: profile.matricula || (resolvedRole === 'admin' ? 'ADMIN' : ''),
     name: profile.name || (resolvedRole === 'admin' ? 'Administrador' : 'Estudiante'),
     career: profile.career_id || 'it',
     email: profile.email || '',
+    avatar_url: profile.avatar_url || '',
     role: resolvedRole,
   };
 }
@@ -138,7 +142,7 @@ async function fetchProfile(userId) {
   if (!docSnap.exists()) {
     throw new Error('No se pudo cargar el perfil del usuario.');
   }
-  return docSnap.data();
+  return { id: docSnap.id, ...docSnap.data() };
 }
 
 export async function registerUser({ name, matricula, career, email, password }) {

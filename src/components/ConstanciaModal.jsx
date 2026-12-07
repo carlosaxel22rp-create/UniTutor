@@ -200,7 +200,7 @@ function ConstanciaModal({ tutor, onClose }) {
           </div>
         ) : (
           /* Constancia institucional digital generada para tutores titulares del catálogo */
-          <div className="bg-white text-slate-900 rounded-2xl p-4 sm:p-8 border border-slate-300 shadow-inner space-y-6">
+          <div className="theme-fixed bg-white text-slate-900 rounded-2xl p-4 sm:p-8 border border-slate-300 shadow-inner space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-2 border-slate-200 pb-4">
               <div>
                 <p className="text-xs font-bold uppercase tracking-widest text-blue-700">

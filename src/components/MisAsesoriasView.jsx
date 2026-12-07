@@ -15,6 +15,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Upload,
+  Star,
 } from 'lucide-react';
 import {
   collection,
@@ -25,11 +26,23 @@ import {
   updateDoc,
   addDoc,
   serverTimestamp,
+  onSnapshot,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { apiRequest, hasApiBackend } from '../lib/api';
-import { obtenerEstadoSalaVideollamada } from '../lib/dateUtils';
+import { obtenerEstadoSalaVideollamada, sesionFinalizada } from '../lib/dateUtils';
 import VideoCallModal from './VideoCallModal';
+import ReviewModal from './ReviewModal';
+import StarRating from './StarRating';
+
+const ETIQUETAS_ESTADO_ALUMNO = {
+  pendiente: 'Pendiente',
+  aceptada: 'Aceptada',
+  confirmada: 'Aceptada',
+  rechazada: 'Rechazada',
+  cancelada: 'Cancelada',
+  completada: 'Completada',
+};
 
 function comprimirImagen(file) {
   return new Promise((resolve, reject) => {
@@ -91,6 +104,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
   const [actionError, setActionError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
   const [activeVideoBooking, setActiveVideoBooking] = useState(null);
+  const [reviewBooking, setReviewBooking] = useState(null);
   const [ahoraTick, setAhoraTick] = useState(() => new Date());
 
   const [wallet, setWallet] = useState({
@@ -125,11 +139,8 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
     if (!user) return;
     let active = true;
 
-    Promise.all([
-      getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', user.uid))),
-      getDocs(query(collection(db, 'bookings'), where('estudiante_id', '==', user.uid))),
-    ])
-      .then(([tutorSnap, studentSnap]) => {
+    getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', user.uid)))
+      .then((tutorSnap) => {
         if (!active) return;
 
         const bTutorList = [];
@@ -160,11 +171,6 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           sesiones_liquidadas: liquidadas,
         });
         if (hasApiBackend()) cargarWallet(user.uid);
-
-        const bStudentList = [];
-        studentSnap.forEach((d) => bStudentList.push({ id: d.id, ...d.data() }));
-        bStudentList.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-        setMisAsesoriasAgendadas(bStudentList);
       })
       .catch(() => {})
       .finally(() => {
@@ -175,6 +181,23 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
       active = false;
     };
   }, [onPendingCountChange]);
+
+  // Lista del estudiante en tiempo real: refleja al instante cuando el tutor acepta o rechaza.
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) return undefined;
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'bookings'), where('estudiante_id', '==', user.uid)),
+      (snap) => {
+        const list = [];
+        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setMisAsesoriasAgendadas(list);
+      },
+      () => {}
+    );
+    return unsubscribe;
+  }, []);
 
   // Notificación al estudiante cuando el tutor responde su solicitud
   const notificarEstudianteRespuesta = async (booking, aceptada) => {
@@ -682,6 +705,10 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
               const estadoSala = isConfirmada
                 ? obtenerEstadoSalaVideollamada(booking, ahoraTick)
                 : null;
+              const terminada =
+                (isConfirmada || booking.estado === 'completada') &&
+                sesionFinalizada(booking, ahoraTick);
+              const puedeCalificar = terminada && !booking.resena_enviada;
 
               return (
                 <div
@@ -713,11 +740,19 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
                           : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
                       }`}
                     >
-                      {booking.estado || 'pendiente'}
+                      {ETIQUETAS_ESTADO_ALUMNO[booking.estado || 'pendiente'] || booking.estado}
                     </span>
                   </div>
 
+                  {(!booking.estado || booking.estado === 'pendiente') && (
+                    <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] py-2 px-3 rounded-xl">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Esperando a que el tutor acepte tu solicitud.</span>
+                    </div>
+                  )}
+
                   {isConfirmada &&
+                    !terminada &&
                     (estadoSala?.disponible ? (
                       <button
                         type="button"
@@ -733,6 +768,24 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
                         <span>{estadoSala?.mensaje}</span>
                       </div>
                     ))}
+
+                  {puedeCalificar && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewBooking(booking)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold py-2 px-3 rounded-xl transition-colors"
+                    >
+                      <Star className="w-4 h-4" />
+                      Calificar tutor
+                    </button>
+                  )}
+
+                  {booking.resena_enviada && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-700/80 text-slate-300 text-[11px] py-2 px-3 rounded-xl">
+                      <span>Tu calificación</span>
+                      <StarRating value={booking.resena_estrellas || 0} size="w-3.5 h-3.5" />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -824,6 +877,22 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           booking={activeVideoBooking}
           userName={session?.name || auth.currentUser?.email}
           onClose={() => setActiveVideoBooking(null)}
+        />
+      )}
+
+      {reviewBooking && (
+        <ReviewModal
+          booking={reviewBooking}
+          studentName={session?.name || ''}
+          onClose={() => setReviewBooking(null)}
+          onSubmitted={(estrellas) => {
+            const id = reviewBooking.id;
+            setMisAsesoriasAgendadas((prev) =>
+              prev.map((b) =>
+                b.id === id ? { ...b, resena_enviada: true, resena_estrellas: estrellas } : b
+              )
+            );
+          }}
         />
       )}
     </div>

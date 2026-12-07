@@ -113,6 +113,77 @@ service cloud.firestore {
         ]);
     }
 
+    function reviewPath(reviewId) {
+      return /databases/$(database)/documents/reviews/$(reviewId);
+    }
+
+    function ratingPath(tutorId) {
+      return /databases/$(database)/documents/tutor_ratings/$(tutorId);
+    }
+
+    function bookingPath(bookingId) {
+      return /databases/$(database)/documents/bookings/$(bookingId);
+    }
+
+    // El alumno marca su reserva como calificada en la misma transacción en que crea la reseña
+    function validStudentReviewUpdate(bookingId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'resena_enviada', 'resena_estrellas'
+        ])
+        && resource.data.get('resena_enviada', false) != true
+        && request.resource.data.resena_enviada == true
+        && !exists(reviewPath(bookingId))
+        && getAfter(reviewPath(bookingId)).data.estrellas == request.resource.data.resena_estrellas;
+    }
+
+    // Reseña: una por reserva (id = id de la reserva), solo del alumno, con la asesoría aceptada.
+    // Debe escribirse junto con el promedio del tutor y la marca en la reserva (transacción).
+    function validReviewCreate(reviewId) {
+      let data = request.resource.data;
+      let booking = get(bookingPath(reviewId)).data;
+      return data.keys().hasAll([
+          'booking_id', 'tutor_id', 'estudiante_id', 'estrellas', 'comentario', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'booking_id', 'tutor_id', 'estudiante_id', 'estudiante_nombre', 'subject_name',
+          'estrellas', 'comentario', 'created_at'
+        ])
+        && data.booking_id == reviewId
+        && data.estudiante_id == request.auth.uid
+        && isBookingStudent(booking)
+        && booking.tutor_id == data.tutor_id
+        && booking.estado in ['confirmada', 'aceptada', 'completada']
+        && data.estrellas is int
+        && data.estrellas >= 1
+        && data.estrellas <= 5
+        && data.comentario is string
+        && data.comentario.size() <= 500
+        && data.created_at is string
+        && data.get('estudiante_nombre', '') is string
+        && data.get('subject_name', '') is string
+        && getAfter(bookingPath(reviewId)).data.get('resena_enviada', false) == true
+        && getAfter(ratingPath(data.tutor_id)).data.get('ultima_resena', '') == reviewId;
+    }
+
+    // Promedio del tutor: solo puede avanzar en exactamente la reseña nueva de esta transacción
+    function validRatingWrite(tutorId, prevEstrellas, prevResenas) {
+      let data = request.resource.data;
+      let review = getAfter(reviewPath(data.ultima_resena)).data;
+      return data.keys().hasOnly([
+          'tutor_id', 'total_estrellas', 'total_resenas', 'promedio', 'actualizado_en', 'ultima_resena'
+        ])
+        && data.tutor_id == tutorId
+        && isNonEmptyString(data.ultima_resena)
+        && !exists(reviewPath(data.ultima_resena))
+        && review.tutor_id == tutorId
+        && review.estudiante_id == request.auth.uid
+        && data.total_resenas == prevResenas + 1
+        && data.total_estrellas == prevEstrellas + review.estrellas
+        && data.promedio is number
+        && math.abs(data.promedio - float(data.total_estrellas) / float(data.total_resenas)) < 0.01
+        && data.actualizado_en is string;
+    }
+
     // Perfiles de estudiantes y administradores
     match /profiles/{userId} {
       allow read: if isSignedIn();
@@ -172,9 +243,30 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         isAdmin()
         || (resource.data.tutor_id == request.auth.uid && validTutorBookingUpdate())
-        || (isBookingStudent(resource.data) && validStudentBookingUpdate())
+        || (isBookingStudent(resource.data)
+          && (validStudentBookingUpdate() || validStudentReviewUpdate(bookingId)))
       );
       allow delete: if isAdmin();
+    }
+
+    // Reseñas de alumnos a tutores (backend vía /api/reviews o cliente en transacción).
+    // Son inmutables: no se editan ni se borran desde el cliente.
+    match /reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validReviewCreate(reviewId);
+      allow update, delete: if false;
+    }
+
+    // Promedio de estrellas por tutor (se actualiza junto con cada reseña nueva)
+    match /tutor_ratings/{tutorId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validRatingWrite(tutorId, 0, 0);
+      allow update: if isSignedIn() && validRatingWrite(
+        tutorId,
+        resource.data.get('total_estrellas', 0),
+        resource.data.get('total_resenas', 0)
+      );
+      allow delete: if false;
     }
 
     // Bitácora de auditoría (solo lectura para admin; escritura exclusiva del servidor)
@@ -194,6 +286,7 @@ service cloud.firestore {
       //  - El admin notifica al alumno el resultado de su solicitud de tutor.
       //  - El alumno notifica al tutor una reserva que él mismo acaba de crear.
       //  - El tutor notifica al alumno si aceptó o rechazó su reserva.
+      //  - El alumno notifica al tutor la reseña que acaba de dejar.
       allow create: if isSignedIn()
         && request.resource.data.keys().hasOnly(['user_id', 'title', 'message', 'type', 'route', 'read', 'created_at', 'booking_id'])
         && isNonEmptyString(request.resource.data.user_id)
@@ -220,6 +313,13 @@ service cloud.firestore {
               bookingData(request.resource.data.booking_id).get('estudiante_id', '') == request.resource.data.user_id
               || bookingData(request.resource.data.booking_id).get('student_id', '') == request.resource.data.user_id
             )
+          )
+          || (
+            request.resource.data.type == 'review_new'
+            && isNonEmptyString(request.resource.data.booking_id)
+            && exists(reviewPath(request.resource.data.booking_id))
+            && get(reviewPath(request.resource.data.booking_id)).data.estudiante_id == request.auth.uid
+            && get(reviewPath(request.resource.data.booking_id)).data.tutor_id == request.resource.data.user_id
           )
         );
       allow delete: if false;

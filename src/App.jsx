@@ -3,7 +3,6 @@ import {
   GraduationCap,
   CheckCircle2,
   BookOpen,
-  Star,
   ArrowLeft,
   CalendarDays,
   Clock,
@@ -18,6 +17,8 @@ import {
   CreditCard,
   Menu,
   X,
+  Trophy,
+  MessageSquare,
 } from 'lucide-react';
 import {
   collection,
@@ -38,6 +39,9 @@ import AdminDashboard from './components/AdminDashboard';
 import ConstanciaModal from './components/ConstanciaModal';
 import NotificationBell from './components/NotificationBell';
 import CheckoutModal from './components/CheckoutModal';
+import StarRating from './components/StarRating';
+import ProfilePage from './components/ProfilePage';
+import ThemeToggle from './components/ThemeToggle';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 import { obtenerProximaFechaDia, combinarFechaYHora } from './lib/dateUtils';
 import {
@@ -45,38 +49,10 @@ import {
   semesters,
   getSubjectsByCareerAndSemester,
   getDynamicTutorsForSubject,
+  SUBJECT_FALLBACK_IMAGE,
 } from './lib/catalogData';
 
-const DEFAULT_DAYS = ['Lunes', 'Miércoles', 'Viernes'];
-const DEFAULT_HOURS = ['04:00 PM'];
-
-function parseTutorSchedule(req) {
-  const days =
-    Array.isArray(req.dias_disponibles) && req.dias_disponibles.length > 0
-      ? req.dias_disponibles
-      : DEFAULT_DAYS;
-
-  let hours =
-    Array.isArray(req.horarios_disponibles) && req.horarios_disponibles.length > 0
-      ? req.horarios_disponibles
-      : null;
-
-  if (!hours) {
-    if (req.disponibilidad_horaria) {
-      const parts = req.disponibilidad_horaria.split('•');
-      const rawHours = parts.length > 1 ? parts[1] : req.disponibilidad_horaria;
-      const parsed = rawHours
-        .split(',')
-        .map((h) => h.trim())
-        .filter(Boolean);
-      hours = parsed.length > 0 ? parsed : DEFAULT_HOURS;
-    } else {
-      hours = DEFAULT_HOURS;
-    }
-  }
-
-  return { days, hours };
-}
+import { DEFAULT_DAYS, DEFAULT_HOURS, parseTutorSchedule } from './lib/tutorSchedule';
 
 function App() {
   const [session, setSession] = useState(null);
@@ -85,13 +61,15 @@ function App() {
   const [selectedSemester, setSelectedSemester] = useState(null);
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [selectedTutor, setSelectedTutor] = useState(null);
-  const [activeView, setActiveView] = useState('home'); // 'home' | 'asesorias' | 'tutor-panel'
+  const [activeView, setActiveView] = useState('home'); // 'home' | 'asesorias' | 'tutor-panel' | 'perfil'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dbSubjects, setDbSubjects] = useState([]);
   const [approvedRequests, setApprovedRequests] = useState([]);
   const [profilesById, setProfilesById] = useState({});
   const [pendingBookingsCount, setPendingBookingsCount] = useState(0);
   const [constanciaModalTutor, setConstanciaModalTutor] = useState(null);
+  const [tutorRatings, setTutorRatings] = useState({});
+  const [reviewsByTutor, setReviewsByTutor] = useState({});
 
   // Estados para agendar tutoría virtual vía FastAPI
   const [selectedDay, setSelectedDay] = useState('');
@@ -120,9 +98,16 @@ function App() {
     } else if (targetView === 'tutor-panel') {
       setActiveView('tutor-panel');
       setSelectedTutor(null);
+    } else if (targetView === 'perfil') {
+      setActiveView('perfil');
     } else {
       setActiveView('home');
     }
+  };
+
+  const openProfile = () => {
+    handleAppNavigate('/?view=perfil');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useEffect(() => {
@@ -133,6 +118,8 @@ function App() {
         setActiveView('asesorias');
       } else if (view === 'tutor-panel') {
         setActiveView('tutor-panel');
+      } else if (view === 'perfil') {
+        setActiveView('perfil');
       } else {
         setActiveView('home');
       }
@@ -215,9 +202,29 @@ function App() {
       uid
         ? getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', uid)))
         : Promise.resolve(null),
+      getDocs(collection(db, 'tutor_ratings')).catch(() => null),
+      getDocs(collection(db, 'reviews')).catch(() => null),
     ])
-      .then(([subjectsSnap, reqSnap, profilesSnap, bookingsSnap]) => {
+      .then(([subjectsSnap, reqSnap, profilesSnap, bookingsSnap, ratingsSnap, reviewsSnap]) => {
         if (!active) return;
+
+        const ratings = {};
+        ratingsSnap?.forEach((d) => {
+          ratings[d.id] = d.data();
+        });
+        setTutorRatings(ratings);
+
+        const byTutor = {};
+        reviewsSnap?.forEach((d) => {
+          const r = { id: d.id, ...d.data() };
+          if (!r.tutor_id) return;
+          (byTutor[r.tutor_id] ||= []).push(r);
+        });
+        Object.values(byTutor).forEach((list) =>
+          list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
+        );
+        setReviewsByTutor(byTutor);
+
         const subs = [];
         subjectsSnap.forEach((d) => subs.push({ id: d.id, ...d.data() }));
         setDbSubjects(subs);
@@ -262,11 +269,16 @@ function App() {
 
   if (!session || session.requiresVerification) {
     return (
-      <AuthScreen
-        careers={careers}
-        initialVerificationEmail={session?.email || ''}
-        onAuthSuccess={setSession}
-      />
+      <>
+        <div className="fixed top-4 right-4 z-50">
+          <ThemeToggle />
+        </div>
+        <AuthScreen
+          careers={careers}
+          initialVerificationEmail={session?.email || ''}
+          onAuthSuccess={setSession}
+        />
+      </>
     );
   }
 
@@ -293,6 +305,18 @@ function App() {
     .slice(0, 2)
     .map((part) => part[0].toUpperCase())
     .join('');
+
+  const userAvatar = (
+    <span className="silver-ring w-9 h-9 !p-[2px] shrink-0">
+      {session.avatar_url ? (
+        <img src={session.avatar_url} alt="" className="w-full h-full rounded-full object-cover" />
+      ) : (
+        <span className="w-full h-full rounded-full bg-gradient-to-tr from-blue-500 to-indigo-500 flex items-center justify-center text-sm font-bold text-white">
+          {userInitials}
+        </span>
+      )}
+    </span>
+  );
 
   const handleCareerSelect = (careerId) => {
     setSelectedCareer(careerId);
@@ -604,6 +628,8 @@ function App() {
         const promedioGeneral =
           req.promedio_general || profile.promedio_general || req.calificacion_materia || 9.5;
         const { days, hours } = parseTutorSchedule(req);
+        const ratingInfo = tutorRatings[req.estudiante_id];
+        const totalResenas = Number(ratingInfo?.total_resenas || 0);
 
         return {
           uniqueId: `approved-${req.id}`,
@@ -611,12 +637,13 @@ function App() {
           name: profile.name || req.estudiante_nombre || 'Estudiante Tutor',
           matricula: profile.matricula || req.estudiante_matricula || '',
           age: 20,
-          rating: req.calificacion_materia || 9.5,
+          // Promedio real de estrellas (1-5) calculado a partir de las reseñas de alumnos
+          rating: totalResenas > 0 ? Number(Number(ratingInfo.promedio).toFixed(1)) : null,
           calificacion_materia: req.calificacion_materia || 9.5,
           promedio_general: promedioGeneral,
           tarifa_hora: Number(req.tarifa_hora ?? 80),
-          reviews: 1,
-          image: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
+          reviews: totalResenas,
+          image: profile.avatar_url || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&q=80',
           career:
             careers.find((c) => c.id === (profile.career_id || req.estudiante_carrera || selectedCareer))
               ?.name || 'Universidad',
@@ -632,7 +659,13 @@ function App() {
         };
       });
 
-    return [...fromApproved, ...base];
+    // Ranking: mayor promedio de estrellas primero; a igualdad, más reseñas. Sin reseñas al final.
+    return [...fromApproved, ...base].sort((a, b) => {
+      const ra = a.rating ?? -1;
+      const rb = b.rating ?? -1;
+      if (rb !== ra) return rb - ra;
+      return (b.reviews || 0) - (a.reviews || 0);
+    });
   };
 
   const dynamicTutorDays = selectedTutor ? buildDynamicDaysForTutor(selectedTutor) : [];
@@ -715,14 +748,23 @@ function App() {
 
             <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
 
-            <div className="flex items-center gap-3 pl-2 border-l border-slate-800">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center shrink-0">
-                <span className="text-sm font-bold text-white">{userInitials}</span>
-              </div>
-              <div className="hidden lg:block text-sm min-w-0 max-w-[160px]">
-                <p className="font-semibold text-white leading-tight truncate">{session.name}</p>
-                <p className="text-xs text-slate-400 truncate">{session.matricula}</p>
-              </div>
+            <ThemeToggle />
+
+            <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
+              <button
+                type="button"
+                onClick={openProfile}
+                title="Mi perfil"
+                className={`flex items-center gap-3 rounded-full pr-1 lg:pr-3 pl-0.5 py-0.5 transition-all hover:bg-[var(--accent-soft)] ${
+                  activeView === 'perfil' ? 'bg-[var(--accent-soft)] ring-1 ring-blue-500/40' : ''
+                }`}
+              >
+                {userAvatar}
+                <span className="hidden lg:block text-sm text-left min-w-0 max-w-[160px]">
+                  <span className="block font-semibold text-white leading-tight truncate">{session.name}</span>
+                  <span className="block text-xs text-slate-400 truncate">{session.matricula}</span>
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -737,6 +779,7 @@ function App() {
           {/* Controles Móviles */}
           <div className="flex md:hidden items-center gap-2">
             <NotificationBell uid={currentUid} onNavigate={handleAppNavigate} />
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -751,15 +794,22 @@ function App() {
         {/* Menú desplegable móvil */}
         {mobileMenuOpen && (
           <div className="md:hidden mt-3 pt-3 border-t border-slate-800 flex flex-col gap-2">
-            <div className="flex items-center gap-3 px-2 py-2 bg-slate-900/60 rounded-xl">
-              <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-orange-400 to-pink-500 flex items-center justify-center shrink-0">
-                <span className="text-sm font-bold text-white">{userInitials}</span>
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="font-semibold text-white text-sm truncate">{session.name}</p>
-                <p className="text-xs text-slate-400 truncate">{session.matricula}</p>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={openProfile}
+              className={`flex items-center gap-3 px-2 py-2 rounded-xl text-left transition-colors ${
+                activeView === 'perfil'
+                  ? 'bg-blue-600/20 ring-1 ring-blue-500/40'
+                  : 'bg-slate-900/60 hover:bg-slate-800/60'
+              }`}
+            >
+              {userAvatar}
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold text-white text-sm truncate">{session.name}</span>
+                <span className="block text-xs text-slate-400 truncate">{session.matricula}</span>
+              </span>
+              <User className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
 
             {!isAdmin && (
               <>
@@ -847,7 +897,14 @@ function App() {
           </div>
         )}
 
-        {isAdmin ? (
+        {activeView === 'perfil' ? (
+          <ProfilePage
+            key="perfil"
+            session={session}
+            onSessionUpdate={(changes) => setSession((prev) => (prev ? { ...prev, ...changes } : prev))}
+            onBack={() => handleAppNavigate('/')}
+          />
+        ) : isAdmin ? (
           <AdminDashboard />
         ) : activeView === 'asesorias' ? (
           <MisAsesoriasView
@@ -986,6 +1043,11 @@ function App() {
                                       alt={subject.name}
                                       className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 opacity-80 group-hover:opacity-100"
                                       loading="lazy"
+                                      onError={(e) => {
+                                        if (e.currentTarget.dataset.fallback) return;
+                                        e.currentTarget.dataset.fallback = '1';
+                                        e.currentTarget.src = SUBJECT_FALLBACK_IMAGE;
+                                      }}
                                     />
                                   </div>
                                   <div className="p-4 flex-1 flex flex-col justify-between">
@@ -1013,23 +1075,42 @@ function App() {
                               </h4>
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                              {getDynamicTutors().map((tutor) => (
+                              {getDynamicTutors().map((tutor, index) => (
                                 <div
                                   key={tutor.uniqueId}
                                   onClick={() => handleTutorSelect(tutor)}
-                                  className="bg-slate-800 rounded-2xl p-5 sm:p-6 border border-slate-700 flex flex-col items-center text-center hover:border-blue-500 transition-colors group cursor-pointer"
+                                  className="relative bg-slate-800 rounded-2xl p-5 sm:p-6 border border-slate-700 flex flex-col items-center text-center hover:border-blue-500 transition-colors group cursor-pointer"
                                 >
+                                  {tutor.rating != null && (
+                                    <span
+                                      className={`absolute top-3 left-3 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                        index === 0
+                                          ? 'bg-yellow-500/15 text-yellow-400 border-yellow-500/40'
+                                          : index < 3
+                                          ? 'bg-slate-500/15 text-slate-200 border-slate-500/40'
+                                          : 'bg-slate-900/60 text-slate-400 border-slate-700'
+                                      }`}
+                                    >
+                                      {index < 3 && <Trophy className="w-3 h-3" />}#{index + 1}
+                                    </span>
+                                  )}
                                   <img
                                     src={tutor.image}
                                     alt={tutor.name}
                                     className="w-20 h-20 rounded-full object-cover mb-4 ring-2 ring-slate-700 group-hover:ring-blue-500 transition-all"
                                   />
                                   <h5 className="font-bold text-white mb-1">{tutor.name}</h5>
-                                  <div className="flex items-center gap-1 text-yellow-500 mb-2">
-                                    <Star className="w-4 h-4 fill-current" />
-                                    <span className="text-sm font-bold text-white">{tutor.rating}</span>
-                                    <span className="text-xs text-slate-400">({tutor.reviews})</span>
-                                  </div>
+                                  {tutor.rating != null ? (
+                                    <div className="flex items-center gap-1.5 mb-2">
+                                      <StarRating value={tutor.rating} size="w-3.5 h-3.5" />
+                                      <span className="text-sm font-bold text-white">{tutor.rating.toFixed(1)}</span>
+                                      <span className="text-xs text-slate-400">({tutor.reviews})</span>
+                                    </div>
+                                  ) : (
+                                    <span className="mb-2 text-xs font-semibold text-blue-300 bg-blue-500/10 border border-blue-500/30 px-2 py-0.5 rounded-full">
+                                      Nuevo • Sin reseñas
+                                    </span>
+                                  )}
 
                                   {tutor.hasVerifiedConstancia && (
                                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-semibold mb-2">
@@ -1088,11 +1169,19 @@ function App() {
                                       <span className="flex items-center gap-1">
                                         <GraduationCap className="w-4 h-4" /> {selectedTutor.career}
                                       </span>
-                                      <div className="flex items-center gap-1 text-yellow-500 bg-yellow-500/10 px-2 py-1 rounded-md">
-                                        <Star className="w-4 h-4 fill-current" />
-                                        <span className="font-bold">{selectedTutor.rating}</span>
-                                        <span className="text-slate-400 ml-1">({selectedTutor.reviews} reseñas)</span>
-                                      </div>
+                                      {selectedTutor.rating != null ? (
+                                        <div className="flex items-center gap-1.5 text-yellow-500 bg-yellow-500/10 px-2 py-1 rounded-md">
+                                          <StarRating value={selectedTutor.rating} size="w-4 h-4" />
+                                          <span className="font-bold">{selectedTutor.rating.toFixed(1)}</span>
+                                          <span className="text-slate-400 ml-1">
+                                            ({selectedTutor.reviews} reseña{selectedTutor.reviews === 1 ? '' : 's'})
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <span className="text-xs font-semibold text-blue-300 bg-blue-500/10 border border-blue-500/30 px-2 py-1 rounded-md">
+                                          Nuevo • Sin reseñas
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                 </div>
@@ -1148,6 +1237,50 @@ function App() {
                                     ))}
                                   </div>
                                 </div>
+
+                                {selectedTutor.isApprovedStudentTutor && (
+                                  <div className="bg-slate-800/50 p-6 rounded-3xl border border-slate-700">
+                                    <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
+                                      <MessageSquare className="w-5 h-5 text-orange-400" />
+                                      Reseñas de alumnos
+                                    </h3>
+                                    {(reviewsByTutor[selectedTutor.tutorUid] || []).length === 0 ? (
+                                      <p className="text-sm text-slate-400">
+                                        Este tutor aún no tiene reseñas. ¡Sé el primero en calificarlo después de tu sesión!
+                                      </p>
+                                    ) : (
+                                      <div className="space-y-3">
+                                        {reviewsByTutor[selectedTutor.tutorUid].map((review) => (
+                                          <div
+                                            key={review.id}
+                                            className="bg-slate-900/60 border border-slate-700/80 rounded-2xl p-4"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <span className="text-sm font-semibold text-white">
+                                                {review.estudiante_nombre || 'Estudiante UTOM'}
+                                              </span>
+                                              <StarRating value={review.estrellas} size="w-3.5 h-3.5" />
+                                            </div>
+                                            <p className="text-[11px] text-slate-500 mt-0.5">
+                                              {review.subject_name}
+                                              {review.created_at &&
+                                                ` • ${new Date(review.created_at).toLocaleDateString('es-MX', {
+                                                  day: 'numeric',
+                                                  month: 'short',
+                                                  year: 'numeric',
+                                                })}`}
+                                            </p>
+                                            {review.comentario && (
+                                              <p className="text-sm text-slate-300 mt-2 leading-relaxed">
+                                                {review.comentario}
+                                              </p>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </div>
 
                               <div className="bg-slate-800 border border-slate-700 rounded-2xl sm:rounded-3xl p-5 sm:p-6 h-fit lg:sticky lg:top-24">
@@ -1251,10 +1384,10 @@ function App() {
                                 )}
 
                                 {bookingSuccess && (
-                                  <div className="mb-4 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs rounded-xl p-3.5 space-y-1">
-                                    <p className="font-bold flex items-center gap-1.5">
-                                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                                      ¡Tutoría virtual agendada con éxito!
+                                  <div className="mb-4 bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs rounded-xl p-3.5 space-y-1">
+                                    <p className="font-bold flex items-center gap-1.5 text-amber-400">
+                                      <Clock className="w-4 h-4 shrink-0" />
+                                      Solicitud enviada • Pendiente de aceptación
                                     </p>
                                     <p className="text-slate-300">
                                       {bookingSuccess.fechaHora} (Modalidad {bookingSuccess.modalidad})
@@ -1264,6 +1397,9 @@ function App() {
                                         Pago: {bookingSuccess.estadoPago}
                                       </p>
                                     )}
+                                    <p className="text-slate-400">
+                                      Tu tutoría quedará confirmada cuando el tutor la acepte. Te avisaremos con una notificación.
+                                    </p>
                                     <p className="text-[11px] text-slate-400 font-mono">
                                       Folio: {bookingSuccess.bookingId}
                                     </p>

@@ -79,11 +79,8 @@ export function combinarFechaYHora(fechaBase, horaStr) {
   return resultado;
 }
 
-/**
- * Evalúa si el botón de videollamada debe estar habilitado:
- * - Solo aparece/habilita desde 30 minutos antes hasta 2 horas después de la hora agendada.
- */
-export function obtenerEstadoSalaVideollamada(booking, ahora = new Date()) {
+// Resuelve la fecha exacta de la sesión de una reserva
+export function obtenerFechaSesion(booking) {
   let fechaSesion = null;
 
   if (booking?.fecha_sesion_iso) {
@@ -100,6 +97,28 @@ export function obtenerEstadoSalaVideollamada(booking, ahora = new Date()) {
     const { fechaObj } = obtenerProximaFechaDia(diaSolo, [horaParte]);
     fechaSesion = combinarFechaYHora(fechaObj, horaParte);
   }
+
+  return fechaSesion;
+}
+
+// Duración estimada de una asesoría (debe coincidir con DURACION_SESION_MIN del backend)
+export const DURACION_SESION_MIN = 60;
+
+/**
+ * Indica si una asesoría ya terminó y, por lo tanto, el alumno puede calificar al tutor.
+ */
+export function sesionFinalizada(booking, ahora = new Date()) {
+  const fechaSesion = obtenerFechaSesion(booking);
+  if (!fechaSesion) return false;
+  return ahora.getTime() >= fechaSesion.getTime() + DURACION_SESION_MIN * 60000;
+}
+
+/**
+ * Evalúa si el botón de videollamada debe estar habilitado:
+ * - Solo aparece/habilita desde 30 minutos antes hasta 2 horas después de la hora agendada.
+ */
+export function obtenerEstadoSalaVideollamada(booking, ahora = new Date()) {
+  const fechaSesion = obtenerFechaSesion(booking);
 
   if (!fechaSesion) {
     return {

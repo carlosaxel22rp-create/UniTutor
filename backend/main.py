@@ -358,6 +358,12 @@ class LiberarPagoRequest(BaseModel):
     booking_id: str
 
 
+class CrearResenaSchema(BaseModel):
+    booking_id: str
+    estrellas: int
+    comentario: str = ""
+
+
 # ==========================================
 # ENDPOINTS GENERALES Y DE TUTORES
 # ==========================================
@@ -999,3 +1005,122 @@ def obtener_wallet_tutor(
         "saldo_disponible": round(disponible, 2),
         "sesiones_liquidadas": sesiones_liquidadas,
     }
+
+
+# Duración estimada de una asesoría: la reseña se habilita al terminar la sesión
+DURACION_SESION_MIN = 60
+MAX_COMENTARIO_RESENA = 500
+
+
+def _obtener_fecha_sesion(booking_data: dict) -> datetime | None:
+    fecha_iso = booking_data.get("fecha_sesion_iso")
+    if fecha_iso:
+        try:
+            fecha = datetime.fromisoformat(fecha_iso.replace("Z", "+00:00"))
+            if fecha.tzinfo is None:
+                fecha = fecha.replace(tzinfo=TZ_MX)
+            return fecha
+        except ValueError:
+            pass
+    return calcular_proxima_fecha_sesion(
+        booking_data.get("fecha_hora", ""),
+        booking_data.get("respondido_en") or booking_data.get("created_at", ""),
+    )
+
+
+@app.post("/api/reviews")
+def crear_resena(
+    payload: CrearResenaSchema,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verificar_token),
+):
+    if payload.estrellas < 1 or payload.estrellas > 5:
+        raise HTTPException(status_code=400, detail="La calificación debe ser de 1 a 5 estrellas.")
+
+    comentario = payload.comentario.strip()
+    if len(comentario) > MAX_COMENTARIO_RESENA:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El comentario no puede superar {MAX_COMENTARIO_RESENA} caracteres.",
+        )
+
+    booking_ref = db.collection("bookings").document(payload.booking_id)
+    booking_snap = booking_ref.get()
+    if not booking_snap.exists:
+        raise HTTPException(status_code=404, detail="La asesoría no existe.")
+
+    booking_data = booking_snap.to_dict()
+    if booking_data.get("estudiante_id") != user["uid"]:
+        raise HTTPException(status_code=403, detail="Solo el alumno de la asesoría puede calificarla.")
+
+    if booking_data.get("estado") not in ("confirmada", "aceptada", "completada"):
+        raise HTTPException(status_code=400, detail="Solo puedes calificar asesorías aceptadas por el tutor.")
+
+    fecha_sesion = _obtener_fecha_sesion(booking_data)
+    ahora = datetime.now(timezone.utc)
+    if fecha_sesion and ahora < fecha_sesion + timedelta(minutes=DURACION_SESION_MIN):
+        raise HTTPException(status_code=400, detail="Podrás calificar al tutor cuando termine la sesión.")
+
+    tutor_uid = booking_data.get("tutor_id", "")
+    est_snap = db.collection("profiles").document(user["uid"]).get()
+    est_data = est_snap.to_dict() if est_snap.exists else {}
+    estudiante_nombre = (
+        booking_data.get("estudiante_nombre") or est_data.get("name") or "Estudiante UTOM"
+    )
+    materia = booking_data.get("subject_name") or booking_data.get("subject_id") or ""
+    ahora_iso = ahora.isoformat()
+
+    review_ref = db.collection("reviews").document(payload.booking_id)
+    rating_ref = db.collection("tutor_ratings").document(tutor_uid)
+
+    @firestore.transactional
+    def guardar(transaction):
+        if review_ref.get(transaction=transaction).exists:
+            raise HTTPException(status_code=409, detail="Ya calificaste esta asesoría.")
+
+        rating_snap = rating_ref.get(transaction=transaction)
+        rating_data = rating_snap.to_dict() if rating_snap.exists else {}
+        total_estrellas = int(rating_data.get("total_estrellas", 0)) + payload.estrellas
+        total_resenas = int(rating_data.get("total_resenas", 0)) + 1
+
+        transaction.set(review_ref, {
+            "booking_id": payload.booking_id,
+            "tutor_id": tutor_uid,
+            "estudiante_id": user["uid"],
+            "estudiante_nombre": estudiante_nombre,
+            "subject_name": materia,
+            "estrellas": payload.estrellas,
+            "comentario": comentario,
+            "created_at": ahora_iso,
+        })
+        transaction.set(rating_ref, {
+            "tutor_id": tutor_uid,
+            "total_estrellas": total_estrellas,
+            "total_resenas": total_resenas,
+            "promedio": round(total_estrellas / total_resenas, 2),
+            "actualizado_en": ahora_iso,
+        })
+        transaction.update(booking_ref, {
+            "resena_enviada": True,
+            "resena_estrellas": payload.estrellas,
+        })
+        return total_estrellas / total_resenas
+
+    promedio = guardar(db.transaction())
+
+    tutor_snap = db.collection("profiles").document(tutor_uid).get()
+    tutor_data = tutor_snap.to_dict() if tutor_snap.exists else {}
+    notificar_usuario(
+        background_tasks=background_tasks,
+        user_id=tutor_uid,
+        email=tutor_data.get("email", ""),
+        titulo=f"Nueva reseña: {payload.estrellas} estrella{'s' if payload.estrellas != 1 else ''}",
+        mensaje=(
+            f"{estudiante_nombre} calificó tu asesoría de {materia} con {payload.estrellas}/5."
+            + (f' Comentario: "{comentario}"' if comentario else "")
+        ),
+        tipo="review_new",
+        ruta_destino="/?view=asesorias",
+    )
+
+    return {"ok": True, "booking_id": payload.booking_id, "promedio": round(promedio, 2)}
