@@ -1,23 +1,418 @@
 @import "tailwindcss";
 
+/* =====================================================================
+   TEMA UNITUTOR — Glassmorphism azul con detalles plateados
+   Oscuro por defecto; la clase `light` en <html> activa el modo claro.
+   ===================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  --page-bg: #050a18;
+  --ink: #f1f5f9;
+  --ink-muted: #94a3b8;
+
+  --glass-bg: rgba(18, 28, 52, 0.55);
+  --glass-bg-strong: rgba(12, 20, 40, 0.72);
+  --glass-bg-soft: rgba(30, 41, 70, 0.35);
+  --glass-border: rgba(203, 213, 225, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.07);
+  --glass-shadow: 0 10px 40px -10px rgba(2, 6, 23, 0.65);
+  --glass-blur: 18px;
+
+  --silver: linear-gradient(135deg, #f8fafc 0%, #cbd5e1 30%, #94a3b8 55%, #e2e8f0 80%, #f8fafc 100%);
+  --silver-text: linear-gradient(120deg, #ffffff 0%, #cbd5e1 40%, #94a3b8 60%, #e2e8f0 100%);
+  --silver-line: linear-gradient(90deg, transparent, rgba(226, 232, 240, 0.45), transparent);
+
+  --accent: #3b82f6;
+  --accent-strong: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+
+  --orb-1: rgba(37, 99, 235, 0.38);
+  --orb-2: rgba(99, 102, 241, 0.26);
+  --orb-3: rgba(56, 189, 248, 0.16);
+}
+
+html.light {
+  color-scheme: light;
+
+  --page-bg: #e9eff9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+
+  --glass-bg: rgba(255, 255, 255, 0.58);
+  --glass-bg-strong: rgba(255, 255, 255, 0.78);
+  --glass-bg-soft: rgba(255, 255, 255, 0.4);
+  --glass-border: rgba(148, 163, 184, 0.38);
+  --glass-highlight: rgba(255, 255, 255, 0.85);
+  --glass-shadow: 0 10px 40px -12px rgba(30, 64, 175, 0.18);
+
+  --silver: linear-gradient(135deg, #e2e8f0 0%, #94a3b8 35%, #cbd5e1 60%, #64748b 100%);
+  --silver-text: linear-gradient(120deg, #1e293b 0%, #475569 45%, #64748b 60%, #334155 100%);
+  --silver-line: linear-gradient(90deg, transparent, rgba(100, 116, 139, 0.45), transparent);
+
+  --accent-soft: rgba(37, 99, 235, 0.1);
+
+  --orb-1: rgba(59, 130, 246, 0.28);
+  --orb-2: rgba(129, 140, 248, 0.22);
+  --orb-3: rgba(148, 163, 184, 0.35);
+
+  /* Escala slate invertida: los componentes escritos para modo oscuro
+     se adaptan automáticamente (fondos claros, textos oscuros). */
+  --color-slate-50: #020617;
+  --color-slate-100: #0f172a;
+  --color-slate-200: #1e293b;
+  --color-slate-300: #334155;
+  --color-slate-400: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e2e8f0;
+  --color-slate-900: #f1f5f9;
+  --color-slate-950: #f8fafc;
+}
+
+/* Zonas que deben conservar sus colores originales (p. ej. documentos impresos) */
+.theme-fixed {
+  --color-slate-50: #f8fafc;
+  --color-slate-100: #f1f5f9;
+  --color-slate-200: #e2e8f0;
+  --color-slate-300: #cbd5e1;
+  --color-slate-400: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-600: #475569;
+  --color-slate-700: #334155;
+  --color-slate-800: #1e293b;
+  --color-slate-900: #0f172a;
+  --color-slate-950: #020617;
+}
+
+/* ---------- Fondo con orbes de luz ---------- */
+/* El fondo va solo en <html>; el body queda transparente para que los orbes
+   (z-index negativo) se vean detrás del contenido. */
+html {
+  background-color: var(--page-bg);
+  color: var(--ink);
+}
+
+body {
+  min-height: 100vh;
+  background: transparent;
+}
+
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 9999px;
+  filter: blur(90px);
+  transition: background 0.6s ease;
+}
+
+body::before {
+  width: 46rem;
+  height: 46rem;
+  top: -16rem;
+  left: -12rem;
+  background: radial-gradient(circle, var(--orb-1), transparent 65%);
+  animation: orbFloat 22s ease-in-out infinite alternate;
+}
+
+body::after {
+  width: 40rem;
+  height: 40rem;
+  bottom: -14rem;
+  right: -10rem;
+  background: radial-gradient(circle, var(--orb-2), transparent 60%),
+    radial-gradient(circle at 20% 20%, var(--orb-3), transparent 55%);
+  animation: orbFloat 28s ease-in-out infinite alternate-reverse;
+}
+
+@keyframes orbFloat {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(4rem, 3rem, 0) scale(1.08);
+  }
+}
+
+/* ---------- Superficies existentes convertidas en vidrio ---------- */
+.bg-\[\#0B1120\] {
+  background-color: transparent !important;
+}
+
+.bg-\[\#151E32\],
+.bg-\[\#151E32\]\/60,
+.bg-\[\#151E32\]\/50,
+.bg-\[\#111827\],
+.bg-\[\#0F172A\],
+.bg-\[\#0F172A\]\/80 {
+  background-color: var(--glass-bg) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+}
+
+.bg-\[\#0F172A\]\/80 {
+  background-color: var(--glass-bg-strong) !important;
+}
+
+.from-\[\#151E32\] {
+  --tw-gradient-from: var(--glass-bg-strong) !important;
+}
+
+html.light .to-slate-900 {
+  --tw-gradient-to: rgba(255, 255, 255, 0.45) !important;
+}
+
+html.light .from-emerald-950\/40 {
+  --tw-gradient-from: rgba(16, 185, 129, 0.1) !important;
+}
+
+/* ---------- Acento principal: azul con brillo ----------
+   La paleta naranja original se reasigna a tonos azul/cielo para que todos los
+   botones, insignias y bordes combinen con el estilo glass azul-plateado. */
+:root {
+  --color-orange-200: #bae6fd;
+  --color-orange-300: #7dd3fc;
+  --color-orange-400: #38bdf8;
+  --color-orange-500: #3b82f6;
+  --color-orange-600: #2563eb;
+}
+
+[class~='bg-orange-500'] {
+  background-image: linear-gradient(135deg, #3b82f6, #2563eb 55%, #4f46e5);
+  box-shadow: 0 8px 24px -10px rgba(37, 99, 235, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+[class~='hover:bg-orange-600']:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* ---------- Modo claro: textos ---------- */
+html.light .text-white {
+  color: var(--ink);
+}
+
+/* Texto blanco sobre fondos de color sólido se mantiene blanco */
+html.light :is(
+    [class~='bg-blue-500'], [class~='bg-blue-600'], [class~='bg-blue-700'],
+    [class~='bg-orange-500'], [class~='bg-orange-600'],
+    [class~='bg-emerald-500'], [class~='bg-emerald-600'],
+    [class~='bg-red-500'], [class~='bg-red-600'],
+    [class~='bg-indigo-500'], [class~='bg-indigo-600'],
+    [class~='bg-sky-500'], [class~='bg-sky-600'],
+    [class~='bg-gradient-to-tr'], [class~='btn-accent'], [class~='on-accent']
+  ).text-white,
+html.light :is(
+    [class~='bg-blue-500'], [class~='bg-blue-600'], [class~='bg-blue-700'],
+    [class~='bg-orange-500'], [class~='bg-orange-600'],
+    [class~='bg-emerald-500'], [class~='bg-emerald-600'],
+    [class~='bg-red-500'], [class~='bg-red-600'],
+    [class~='bg-indigo-500'], [class~='bg-indigo-600'],
+    [class~='bg-sky-500'], [class~='bg-sky-600'],
+    [class~='bg-gradient-to-tr'], [class~='btn-accent'], [class~='on-accent']
+  ) .text-white {
+  color: #ffffff;
+}
+
+/* Tonos 300/400 pensados para fondo oscuro → más contraste en claro */
+html.light .text-blue-300,
+html.light .text-blue-400 { color: #1d4ed8; }
+html.light .text-indigo-400 { color: #4338ca; }
+html.light .text-sky-400 { color: #0369a1; }
+html.light .text-emerald-300,
+html.light .text-emerald-400 { color: #047857; }
+html.light .text-orange-300,
+html.light .text-orange-400 { color: #0369a1; }
+html.light .text-amber-300\/90,
+html.light .text-amber-300,
+html.light .text-amber-400 { color: #b45309; }
+html.light .text-red-400 { color: #b91c1c; }
+html.light .text-yellow-400,
+html.light .text-yellow-500 { color: #ca8a04; }
+html.light .text-pink-400 { color: #be185d; }
+html.light .text-purple-400 { color: #7e22ce; }
+
+html.light .from-blue-400 { --tw-gradient-from: #2563eb !important; }
+html.light .to-indigo-400 { --tw-gradient-to: #4f46e5 !important; }
+
+html.light .placeholder-slate-500::placeholder { color: #94a3b8; }
+
+/* ---------- Utilidades del sistema de diseño ---------- */
+@layer components {
+  .glass {
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+    backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  }
+
+  .glass-strong {
+    background: var(--glass-bg-strong);
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
+    backdrop-filter: blur(calc(var(--glass-blur) + 6px)) saturate(160%);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  }
+
+  .glass-soft {
+    background: var(--glass-bg-soft);
+    border: 1px solid var(--glass-border);
+  }
+
+  .text-ink { color: var(--ink); }
+  .text-ink-muted { color: var(--ink-muted); }
+
+  /* Texto con brillo plateado */
+  .text-silver {
+    background: var(--silver-text);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Borde plateado con degradado (pseudo-elemento enmascarado para que el
+     degradado no se transparente a través del fondo de vidrio) */
+  .silver-border {
+    position: relative;
+    background: var(--glass-bg-strong);
+    border: 1px solid transparent;
+  }
+  .silver-border::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    padding: 1px;
+    border-radius: inherit;
+    background: var(--silver);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .silver-ring {
+    padding: 3px;
+    background: var(--silver);
+    border-radius: 9999px;
+  }
+
+  .silver-divider {
+    height: 1px;
+    background: var(--silver-line);
+  }
+
+  .btn-accent {
+    color: #fff;
+    background: linear-gradient(135deg, #3b82f6, #2563eb 55%, #4f46e5);
+    box-shadow: 0 8px 24px -8px rgba(37, 99, 235, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
+  }
+  .btn-accent:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.08);
+    box-shadow: 0 12px 28px -8px rgba(37, 99, 235, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+
+  .btn-glass {
+    color: var(--ink);
+    background: var(--glass-bg-soft);
+    border: 1px solid var(--glass-border);
+    transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+  }
+  .btn-glass:hover:not(:disabled) {
+    background: var(--accent-soft);
+    border-color: rgba(96, 165, 250, 0.5);
+    transform: translateY(-1px);
+  }
+
+  .input-glass {
+    color: var(--ink);
+    background: var(--glass-bg-soft);
+    border: 1px solid var(--glass-border);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+  }
+  .input-glass::placeholder { color: var(--ink-muted); opacity: 0.7; }
+  .input-glass:focus {
+    outline: none;
+    border-color: rgba(96, 165, 250, 0.7);
+    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.15);
+  }
+  .input-glass:disabled { opacity: 0.6; cursor: not-allowed; }
+
+  .lift {
+    transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+  }
+  .lift:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 18px 40px -16px rgba(37, 99, 235, 0.45);
+  }
+}
+
+/* ---------- Animaciones y transiciones ---------- */
 @layer utilities {
   .animate-fade-in {
-    animation: fadeIn 0.3s ease-in-out;
+    animation: fadeIn 0.35s ease-out both;
   }
+  .animate-slide-up {
+    animation: slideUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-scale-in {
+    animation: scaleIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .delay-1 { animation-delay: 60ms; }
+  .delay-2 { animation-delay: 120ms; }
+  .delay-3 { animation-delay: 180ms; }
+  .delay-4 { animation-delay: 240ms; }
+}
+
+/* Transición suave de colores al cambiar de tema */
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition: background-color 0.45s ease, color 0.45s ease, border-color 0.45s ease,
+    box-shadow 0.45s ease, fill 0.45s ease, stroke 0.45s ease !important;
+}
+
+/* Botones y enlaces con transición por defecto */
+button,
+a {
+  transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+  transition-duration: 0.2s;
 }
 
 dialog::backdrop {
-  background-color: rgba(2, 6, 23, 0.75);
-  backdrop-filter: blur(4px);
+  background-color: rgba(2, 6, 23, 0.6);
+  backdrop-filter: blur(6px);
 }
 
 @keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

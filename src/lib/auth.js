@@ -97,6 +97,7 @@ function toSession(profile, forcedRole) {
     name: profile.name || (resolvedRole === 'admin' ? 'Administrador' : 'Estudiante'),
     career: profile.career_id || 'it',
     email: profile.email || '',
+    avatar_url: profile.avatar_url || '',
     role: resolvedRole,
   };
 }

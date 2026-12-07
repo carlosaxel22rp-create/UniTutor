@@ -137,6 +137,18 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Reseñas de alumnos a tutores (escritura exclusiva del servidor vía /api/reviews)
+    match /reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Promedio de estrellas por tutor (calculado por el servidor)
+    match /tutor_ratings/{tutorId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
     // Bitácora de auditoría (solo lectura para admin; escritura exclusiva del servidor)
     match /bitacora_auditoria/{logId} {
       allow read: if isAdmin();

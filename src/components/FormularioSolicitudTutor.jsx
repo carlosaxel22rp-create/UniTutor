@@ -41,7 +41,7 @@ import {
   semesters,
   getSubjectsByCareerAndSemester,
 } from '../lib/catalogData';
-import { obtenerEstadoSalaVideollamada } from '../lib/dateUtils';
+import { obtenerEstadoSalaVideollamada, sesionFinalizada } from '../lib/dateUtils';
 
 const ETIQUETAS_ESTADO_ALUMNO = {
   pendiente: 'Pendiente',
@@ -52,6 +52,8 @@ const ETIQUETAS_ESTADO_ALUMNO = {
 };
 import ConstanciaModal from './ConstanciaModal';
 import VideoCallModal from './VideoCallModal';
+import ReviewModal from './ReviewModal';
+import StarRating from './StarRating';
 
 const MIN_CALIFICACION = 8.0;
 const MAX_CALIFICACION = 10.0;
@@ -212,6 +214,7 @@ function FormularioSolicitudTutor({ onBack, session }) {
   const [bookingActionError, setBookingActionError] = useState('');
   const [loadingMisSolicitudes, setLoadingMisSolicitudes] = useState(() => Boolean(auth.currentUser));
   const [activeVideoBooking, setActiveVideoBooking] = useState(null);
+  const [reviewBooking, setReviewBooking] = useState(null);
   const [ahoraTick, setAhoraTick] = useState(() => new Date());
 
   const [promedioGeneral, setPromedioGeneral] = useState('9.5');
@@ -717,6 +720,10 @@ function FormularioSolicitudTutor({ onBack, session }) {
               const estadoSala = isConfirmada
                 ? obtenerEstadoSalaVideollamada(booking, ahoraTick)
                 : null;
+              const terminada =
+                ['confirmada', 'completada'].includes(booking.estado) &&
+                sesionFinalizada(booking, ahoraTick);
+              const puedeCalificar = terminada && !booking.resena_enviada;
 
               return (
                 <div
@@ -769,6 +776,24 @@ function FormularioSolicitudTutor({ onBack, session }) {
                         <span>{estadoSala?.mensaje}</span>
                       </div>
                     ))}
+
+                  {puedeCalificar && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewBooking(booking)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold py-2 px-3 rounded-xl transition-colors shadow-md shadow-orange-500/20"
+                    >
+                      <Star className="w-4 h-4" />
+                      Calificar tutor
+                    </button>
+                  )}
+
+                  {booking.resena_enviada && (
+                    <div className="w-full flex items-center justify-between gap-2 bg-slate-900/70 border border-slate-700/80 text-slate-400 text-[11px] py-2 px-3 rounded-xl">
+                      <span>Tu calificación</span>
+                      <StarRating value={booking.resena_estrellas || 0} size="w-3.5 h-3.5" />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1233,6 +1258,21 @@ function FormularioSolicitudTutor({ onBack, session }) {
           booking={activeVideoBooking}
           userName={session?.name || auth.currentUser?.email}
           onClose={() => setActiveVideoBooking(null)}
+        />
+      )}
+
+      {reviewBooking && (
+        <ReviewModal
+          booking={reviewBooking}
+          onClose={() => setReviewBooking(null)}
+          onSubmitted={(estrellas) => {
+            const id = reviewBooking.id;
+            setMisAsesoriasAgendadas((prev) =>
+              prev.map((b) =>
+                b.id === id ? { ...b, resena_enviada: true, resena_estrellas: estrellas } : b
+              )
+            );
+          }}
         />
       )}
     </div>
