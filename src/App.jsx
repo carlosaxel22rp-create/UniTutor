@@ -266,7 +266,13 @@ function App() {
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#0B1120] flex items-center justify-center">
-        <CheckCircle2 className="w-8 h-8 text-blue-500 animate-pulse" />
+        <img
+          src="/unitutor-logo-128.webp"
+          alt="Cargando UniTutor"
+          width="128"
+          height="128"
+          className="brand-logo-img w-16 h-16 object-contain animate-pulse"
+        />
       </div>
     );
   }

@@ -189,7 +189,7 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
     return (
       <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
         <div className="w-full max-w-md">
-          <div className="flex items-center justify-center gap-2 mb-8">
+          <div className="flex items-center justify-center mb-6 sm:mb-8">
             <BrandLogo size="lg" />
           </div>
 
@@ -265,10 +265,10 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
       <div className="w-full max-w-md">
-        <div className="flex items-center justify-center gap-2 mb-8">
+        <div className="flex flex-col items-center justify-center gap-2 mb-6 sm:mb-8">
           <BrandLogo size="lg" />
           {mode === 'admin' && (
-            <span className="ml-1 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full">
+            <span className="px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full">
               Admin
             </span>
           )}
