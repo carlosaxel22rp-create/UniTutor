@@ -21,6 +21,22 @@ const transporter = nodemailer.createTransport({
 });
 
 /**
+ * Escapa texto para insertarlo en HTML (evita inyección en correos).
+ * @param {*} value Texto a escapar.
+ * @return {string} Texto seguro para HTML.
+ */
+function escapeHtml(value) {
+  return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+}
+
+const RUTA_INTERNA = /^\/(\?[A-Za-z0-9=&_-]*)?$/;
+
+/**
  * Helper centralizado: crea notificación en Firestore y envía correo.
  */
 async function notificarUsuario({
@@ -32,6 +48,7 @@ async function notificarUsuario({
   rutaDestino = "/",
 }) {
   if (!userId) return;
+  if (!RUTA_INTERNA.test(rutaDestino || "")) rutaDestino = "/";
 
   // 1. Guardar en colección 'notifications' para la campanita
   await db.collection("notifications").add({
@@ -46,7 +63,12 @@ async function notificarUsuario({
 
   // 2. Enviar correo electrónico con deep link
   if (email && process.env.SMTP_USER && process.env.SMTP_PASS) {
-    const link = `${APP_URL}${rutaDestino}`;
+    const link = escapeHtml(`${APP_URL}${rutaDestino}`);
+    const tituloSeguro = String(titulo ?? "")
+        .replace(/[\r\n]+/g, " ")
+        .slice(0, 150);
+    const tituloHtml = escapeHtml(tituloSeguro);
+    const mensajeHtml = escapeHtml(String(mensaje ?? "").slice(0, 1000));
     const htmlBody = [
       "<div style=\"font-family:'Segoe UI',Arial,sans-serif;",
       "max-width:540px;margin:0 auto;background:#0f172a;",
@@ -56,9 +78,9 @@ async function notificarUsuario({
       "<h2 style=\"margin:0;font-size:18px;color:#fff;\">",
       "UniTutor · UTOM</h2></div>",
       "<div style=\"padding:24px;\">",
-      `<h3 style="margin-top:0;color:#fff;font-size:17px;">${titulo}</h3>`,
+      `<h3 style="margin-top:0;color:#fff;font-size:17px;">${tituloHtml}</h3>`,
       "<p style=\"color:#cbd5e1;font-size:14px;line-height:1.6;\">",
-      `${mensaje}</p>`,
+      `${mensajeHtml}</p>`,
       "<div style=\"margin:26px 0;\">",
       `<a href="${link}" style="background:#2563eb;color:#fff;`,
       "padding:12px 22px;text-decoration:none;border-radius:8px;",
@@ -73,7 +95,7 @@ async function notificarUsuario({
       await transporter.sendMail({
         from: `"UniTutor UTOM" <${process.env.SMTP_USER}>`,
         to: email,
-        subject: `UniTutor: ${titulo}`,
+        subject: `UniTutor: ${tituloSeguro}`,
         html: htmlBody,
       });
     } catch (error) {

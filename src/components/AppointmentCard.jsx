@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CalendarDays, Clock3, GraduationCap, MapPin, UserRound, Video } from 'lucide-react';
+import { safeDocUrl } from '../lib/safeUrl';
 
 const STATUS_LABELS = {
   pending: 'Pendiente',
@@ -70,8 +71,8 @@ function AppointmentCard({
         {role === 'tutor' && (
           <p className="flex items-center gap-2"><GraduationCap className="h-4 w-4 text-blue-400" />{student?.career_id || 'Carrera no indicada'}</p>
         )}
-        {booking.meeting_url && (
-          <a className="flex items-center gap-2 text-blue-300 hover:text-blue-200" href={booking.meeting_url} target="_blank" rel="noreferrer">
+        {safeDocUrl(booking.meeting_url) && (
+          <a className="flex items-center gap-2 text-blue-300 hover:text-blue-200" href={safeDocUrl(booking.meeting_url)} target="_blank" rel="noreferrer">
             <Video className="h-4 w-4" /> Abrir sesión
           </a>
         )}

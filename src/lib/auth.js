@@ -18,8 +18,10 @@ const LOGIN_ROLE_STORAGE_KEY = 'unitutor_login_role';
 // únicamente justo después de registrar una cuenta nueva.
 const PENDING_VERIFICATION_STORAGE_KEY = 'unitutor_pending_verification_email';
 
-export const DEFAULT_ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL || 'admin@utom.edu.mx';
-export const DEFAULT_ADMIN_PASSWORD = import.meta.env.VITE_ADMIN_PASSWORD || 'admin123';
+// Seguridad: el cliente nunca conoce ni crea credenciales de administrador.
+// La cuenta admin se crea desde la consola de Firebase y su perfil debe tener role: 'admin'
+// (o el custom claim `admin`). El rol SIEMPRE se lee de Firestore, nunca de localStorage.
+export const MIN_PASSWORD_LENGTH = 8;
 
 export const CAREER_CODES = {
   it: 'TIID',
@@ -62,10 +64,24 @@ export function validateMatricula(matricula, careerId) {
   return null;
 }
 
+// Política para contraseñas NUEVAS (registro / cambio): 8+ caracteres con letras y números
 export function validatePassword(password) {
-  if (!password || password.length < 6) {
-    return 'La contraseña debe tener al menos 6 caracteres.';
+  if (!password || password.length < MIN_PASSWORD_LENGTH) {
+    return `La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`;
   }
+  if (password.length > 128) {
+    return 'La contraseña no puede superar 128 caracteres.';
+  }
+  if (!/[A-Za-zÀ-ÿ]/.test(password) || !/\d/.test(password)) {
+    return 'La contraseña debe combinar letras y números.';
+  }
+  return null;
+}
+
+// Al iniciar sesión solo se exige que no esté vacía (cuentas antiguas pueden tener 6 caracteres)
+function validateLoginPassword(password) {
+  if (!password) return 'La contraseña es obligatoria.';
+  if (password.length > 128) return 'Correo o contraseña incorrectas.';
   return null;
 }
 
@@ -120,10 +136,12 @@ function isFreshRegistrationPending(user) {
   return true;
 }
 
-function toSession(profile, forcedRole) {
-  let resolvedRole = forcedRole || getStoredRole() || profile.role || 'student';
-  // El login de estudiante guarda 'student'; un perfil con rol 'tutor' entra a su panel de tutor.
-  if (resolvedRole === 'student' && profile.role === 'tutor') resolvedRole = 'tutor';
+// El rol efectivo sale del perfil en Firestore (protegido por las reglas).
+// Un admin solo entra como admin si eligió el acceso de administrador.
+function toSession(profile) {
+  const profileRole = profile.role || 'student';
+  let resolvedRole = profileRole === 'tutor' ? 'tutor' : 'student';
+  if (profileRole === 'admin' && getStoredRole() === 'admin') resolvedRole = 'admin';
   return {
     id: profile.id,
     matricula: profile.matricula || (resolvedRole === 'admin' ? 'ADMIN' : ''),
@@ -209,7 +227,7 @@ export async function loginUser({ email, password }) {
     throw new Error('El correo electrónico es obligatorio.');
   }
 
-  const passwordError = validatePassword(password);
+  const passwordError = validateLoginPassword(password);
   if (passwordError) throw new Error(passwordError);
 
   const cleanEmail = email.trim();
@@ -227,7 +245,7 @@ export async function loginUser({ email, password }) {
   setPendingVerificationEmail(null);
 
   const profile = await fetchProfile(user.uid);
-  return toSession(profile, 'student');
+  return toSession(profile);
 }
 
 // Reenvía el correo de verificación usando la sesión que quedó en espera
@@ -250,8 +268,9 @@ export async function checkCurrentUserVerified() {
   if (!user.emailVerified) return null;
 
   setPendingVerificationEmail(null);
+  setStoredRole('student');
   const profile = await fetchProfile(user.uid);
-  return toSession(profile, 'student');
+  return toSession(profile);
 }
 
 export async function loginAdmin({ email, password }) {
@@ -260,7 +279,7 @@ export async function loginAdmin({ email, password }) {
     throw new Error('El correo de administrador es obligatorio.');
   }
 
-  const passwordError = validatePassword(password);
+  const passwordError = validateLoginPassword(password);
   if (passwordError) throw new Error(passwordError);
 
   setPendingVerificationEmail(null);
@@ -268,133 +287,52 @@ export async function loginAdmin({ email, password }) {
   try {
     userCredential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
   } catch {
-    const isDefaultAdmin =
-      normalizedEmail === DEFAULT_ADMIN_EMAIL.toLowerCase() && password === DEFAULT_ADMIN_PASSWORD;
-
-    if (isDefaultAdmin) {
-      try {
-        userCredential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
-      } catch {
-        throw new Error('Credenciales de administrador incorrectas.');
-      }
-    } else {
-      throw new Error('Correo o contraseña de administrador incorrectos.');
-    }
+    // Mensaje genérico: no revela si la cuenta existe
+    throw new Error('Correo o contraseña de administrador incorrectos.');
   }
 
-  const user = userCredential.user;
-  const isDefaultAdmin = normalizedEmail === DEFAULT_ADMIN_EMAIL.toLowerCase();
-  let profile;
+  let profile = null;
   try {
-    profile = await fetchProfile(user.uid);
+    profile = await fetchProfile(userCredential.user.uid);
   } catch {
-    if (!isDefaultAdmin) {
-      await signOut(auth);
-      throw new Error('Esta cuenta no tiene permisos de administrador.');
-    }
-    profile = {
-      matricula: 'ADMIN-UTOM',
-      name: 'Administrador General',
-      career_id: 'it',
-      email: normalizedEmail,
-      role: 'admin',
-    };
-    try {
-      await setDoc(doc(db, 'profiles', user.uid), profile);
-    } catch {
-      // Continuar con el perfil en memoria si las reglas restringen escritura
-    }
+    profile = null;
   }
 
-  if (profile.role !== 'admin' && !isDefaultAdmin) {
+  if (!profile || profile.role !== 'admin') {
+    setStoredRole(null);
     await signOut(auth);
     throw new Error('Esta cuenta no tiene permisos de administrador.');
   }
 
   setStoredRole('admin');
-  return toSession({ ...profile, role: 'admin' }, 'admin');
+  return toSession(profile);
+}
+
+async function resolveSessionForUser(user) {
+  if (isFreshRegistrationPending(user)) {
+    return { requiresVerification: true, email: user.email || '' };
+  }
+  try {
+    const profile = await fetchProfile(user.uid);
+    return toSession(profile);
+  } catch {
+    // Sin perfil válido no hay sesión (nunca se inventa un perfil de admin en el cliente)
+    return null;
+  }
 }
 
 export async function getSession() {
   return new Promise((resolve) => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       unsubscribe();
-      if (!user) {
-        resolve(null);
-        return;
-      }
-
-      const isAdminStored = getStoredRole() === 'admin';
-      if (!isAdminStored && isFreshRegistrationPending(user)) {
-        resolve({
-          requiresVerification: true,
-          email: user.email || '',
-        });
-        return;
-      }
-
-      try {
-        const profile = await fetchProfile(user.uid);
-        resolve(toSession(profile));
-      } catch {
-        if (isAdminStored) {
-          resolve(
-            toSession(
-              {
-                matricula: 'ADMIN-UTOM',
-                name: 'Administrador General',
-                career_id: 'it',
-                email: user.email || DEFAULT_ADMIN_EMAIL,
-                role: 'admin',
-              },
-              'admin'
-            )
-          );
-          return;
-        }
-        resolve(null);
-      }
+      resolve(user ? await resolveSessionForUser(user) : null);
     });
   });
 }
 
 export function onAuthStateChange(callback) {
   const unsubscribe = onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-      callback(null);
-      return;
-    }
-
-    const isAdminStored = getStoredRole() === 'admin';
-    if (!isAdminStored && isFreshRegistrationPending(user)) {
-      callback({
-        requiresVerification: true,
-        email: user.email || '',
-      });
-      return;
-    }
-
-    try {
-      const profile = await fetchProfile(user.uid);
-      callback(toSession(profile));
-    } catch {
-      if (isAdminStored) {
-        callback(
-          toSession(
-            {
-              matricula: 'ADMIN-UTOM',
-              name: 'Administrador General',
-              career_id: 'it',
-              email: user.email || DEFAULT_ADMIN_EMAIL,
-              role: 'admin',
-            },
-            'admin'
-          )
-        );
-        return;
-      }
-      callback(null);
-    }
+    callback(user ? await resolveSessionForUser(user) : null);
   });
   return { unsubscribe };
 }

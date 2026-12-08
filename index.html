@@ -5,20 +5,8 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Unitutor</title>
-    <script>
-      // Aplica el tema guardado antes de pintar para evitar parpadeos
-      (function () {
-        try {
-          var t = localStorage.getItem('unitutor_theme');
-          if (t !== 'light' && t !== 'dark') {
-            t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-          }
-          document.documentElement.classList.add(t);
-        } catch (e) {
-          document.documentElement.classList.add('dark');
-        }
-      })();
-    </script>
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,116 +1,36 @@
 rules_version = '2';
+// =====================================================================
+//  UniTutor · Reglas de seguridad de Cloud Firestore
+//  Principios:
+//   - Denegar por defecto: lo que no está permitido explícitamente se rechaza.
+//   - Cada documento solo lo leen quienes lo necesitan (dueño / participantes / admin).
+//   - Toda escritura valida campos permitidos (hasOnly), tipos, tamaños y transiciones.
+//   - Los roles (tutor / admin) solo los asigna un administrador, nunca el propio usuario.
+// =====================================================================
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ---------------------------------------------------------------
+    //  Utilidades generales
+    // ---------------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.email == 'admin@utom.edu.mx' ||
-        (
-          exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.role == 'admin'
-        )
-      );
+    function uid() {
+      return request.auth.uid;
     }
 
-    function isNonEmptyString(val) {
-      return val is string && val.size() > 0;
+    function profilePath(userId) {
+      return /databases/$(database)/documents/profiles/$(userId);
     }
 
-    function validProfileData(data) {
-      return data.keys().hasAll(['career_id', 'email', 'matricula', 'name', 'role'])
-        && isNonEmptyString(data.career_id)
-        && isNonEmptyString(data.email)
-        && isNonEmptyString(data.matricula)
-        && isNonEmptyString(data.name)
-        && data.role in ['student', 'tutor', 'admin'];
+    function bookingPath(bookingId) {
+      return /databases/$(database)/documents/bookings/$(bookingId);
     }
 
-    function validSolicitudCreate(data) {
-      return data.keys().hasAll([
-          'calificacion_materia',
-          'created_at',
-          'descripcion',
-          'disponibilidad_horaria',
-          'estado',
-          'estudiante_carrera',
-          'estudiante_id',
-          'estudiante_matricula',
-          'estudiante_nombre',
-          'materia_principal'
-        ])
-        && data.estudiante_id == request.auth.uid
-        && isNonEmptyString(data.estudiante_matricula)
-        && isNonEmptyString(data.estudiante_nombre)
-        && isNonEmptyString(data.estudiante_carrera)
-        && isNonEmptyString(data.materia_principal)
-        && isNonEmptyString(data.disponibilidad_horaria)
-        && isNonEmptyString(data.descripcion)
-        && (data.calificacion_materia is int || data.calificacion_materia is float)
-        && data.calificacion_materia >= 8.0
-        && data.calificacion_materia <= 10.0
-        && data.estado == 'pendiente';
-    }
-
-    function validBookingCreate(data) {
-      return data.keys().hasAll([
-          'created_at',
-          'estado',
-          'estudiante_id',
-          'fecha_hora',
-          'modalidad',
-          'subject_id',
-          'tutor_id'
-        ])
-        && data.estudiante_id == request.auth.uid
-        && (!('student_id' in data) || data.student_id == request.auth.uid)
-        && isNonEmptyString(data.tutor_id)
-        && data.tutor_id != request.auth.uid
-        && isNonEmptyString(data.subject_id)
-        && isNonEmptyString(data.fecha_hora)
-        && data.modalidad == 'Virtual'
-        && data.estado == 'pendiente'
-        && (!('estado_pago' in data) || data.estado_pago in ['gratuito', 'retenido_garantia'])
-        && (!('monto_total' in data) || ((data.monto_total is int || data.monto_total is float) && data.monto_total >= 0));
-    }
-
-    function bookingData(bookingId) {
-      return get(/databases/$(database)/documents/bookings/$(bookingId)).data;
-    }
-
-    // El estudiante de una reserva puede venir como estudiante_id (backend) o student_id
-    function isBookingStudent(data) {
-      return data.get('estudiante_id', '') == request.auth.uid
-        || data.get('student_id', '') == request.auth.uid;
-    }
-
-    // Cambios que el tutor puede hacer en su reserva (aceptar/rechazar, evidencia, liberar cobro, asistencia)
-    function validTutorBookingUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'estado', 'estado_pago', 'updated_at', 'liberado_en',
-          'sala_videollamada', 'enlace_videollamada',
-          'evidencia_captura', 'evidencia_tipo', 'evidencia_notas', 'evidencia_subida_en',
-          'tutor_joined', 'tutor_joined_at', 'tutor_entro_sala'
-        ])
-        && request.resource.data.estado in [
-          'pendiente', 'confirmada', 'aceptada', 'rechazada', 'cancelada', 'completada', 'inasistencia_alumno'
-        ]
-        && request.resource.data.get('estado_pago', 'gratuito') in [
-          'gratuito', 'pendiente_pago', 'retenido_garantia', 'liberado', 'liberado_tutor', 'reembolsado'
-        ]
-        && (!('evidencia_captura' in request.resource.data)
-          || (request.resource.data.evidencia_captura is string
-            && request.resource.data.evidencia_captura.size() < 900000));
-    }
-
-    // El estudiante solo puede registrar su propia asistencia a la videollamada
-    function validStudentBookingUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'student_joined', 'student_joined_at', 'estudiante_entro_sala', 'updated_at'
-        ]);
+    function slotPath(slotId) {
+      return /databases/$(database)/documents/booking_slots/$(slotId);
     }
 
     function reviewPath(reviewId) {
@@ -121,93 +41,242 @@ service cloud.firestore {
       return /databases/$(database)/documents/tutor_ratings/$(tutorId);
     }
 
-    function bookingPath(bookingId) {
-      return /databases/$(database)/documents/bookings/$(bookingId);
+    // Administrador: custom claim `admin`, rol 'admin' en su perfil (solo lo puede
+    // asignar otro admin o la consola) o el correo institucional del admin YA VERIFICADO.
+    // Nunca se confía en el correo sin verificar: cualquiera podría registrarlo.
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.get('admin', false) == true
+        || (
+          request.auth.token.get('email_verified', false) == true
+          && request.auth.token.get('email', '') == 'admin@utom.edu.mx'
+        )
+        || (
+          exists(profilePath(uid()))
+          && get(profilePath(uid())).data.get('role', '') == 'admin'
+        )
+      );
     }
 
-    // El alumno marca su reserva como calificada en la misma transacción en que crea la reseña
-    function validStudentReviewUpdate(bookingId) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'resena_enviada', 'resena_estrellas'
-        ])
-        && resource.data.get('resena_enviada', false) != true
-        && request.resource.data.resena_enviada == true
-        && !exists(reviewPath(bookingId))
-        && getAfter(reviewPath(bookingId)).data.estrellas == request.resource.data.resena_estrellas;
+    function isApprovedTutor(userId) {
+      return exists(profilePath(userId))
+        && get(profilePath(userId)).data.get('role', '') == 'tutor';
     }
 
-    // Reseña: una por reserva (id = id de la reserva), solo del alumno, con la asesoría aceptada.
-    // Debe escribirse junto con el promedio del tutor y la marca en la reserva (transacción).
-    function validReviewCreate(reviewId) {
+    function isNonEmptyString(val) {
+      return val is string && val.size() > 0;
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isReqStr(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
+    }
+
+    // ---- Fechas: fecha_sesion_iso usa el formato de Date.toISOString() (UTC, "...T22:00:00.000Z"),
+    // que se puede comparar como texto. request.time se convierte al mismo formato.
+    function pad2(n) {
+      return (n < 10 ? '0' : '') + string(n);
+    }
+
+    function isoOf(ts) {
+      return string(ts.year()) + '-' + pad2(ts.month()) + '-' + pad2(ts.day())
+        + 'T' + pad2(ts.hours()) + ':' + pad2(ts.minutes()) + ':' + pad2(ts.seconds()) + '.000Z';
+    }
+
+    function isIsoZ(val) {
+      return val is string
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$');
+    }
+
+    // La sesión (60 min) ya terminó según su fecha exacta
+    function sessionTimeOver(b) {
+      return isIsoZ(b.get('fecha_sesion_iso', ''))
+        && isoOf(request.time - duration.value(60, 'm')) >= b.fecha_sesion_iso;
+    }
+
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // URL segura para documentos subidos por usuarios: https o data-URL de imagen/PDF.
+    // Bloquea javascript:, data:text/html, http:, etc.
+    function isSafeDocUrl(val) {
+      return val is string
+        && val.size() <= 1000000
+        && (
+          val.matches('^https://[^\\s"<>]+$')
+          || val.matches('^data:image/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/pdf;base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isImageDataUrl(val, maxLen) {
+      return val is string
+        && val.size() <= maxLen
+        && val.matches('^data:image/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    // Avatar: vacío, data-URL de imagen o https
+    function isSafeAvatar(val) {
+      return val == ''
+        || isImageDataUrl(val, 400000)
+        || (val is string && val.size() <= 2048 && val.matches('^https://[^\\s"<>]+$'));
+    }
+
+    function isValidMatricula(val) {
+      return val is string && val.matches('^UTOM[0-9]{4}(TIID|BIIO|GTRO|MERC)$');
+    }
+
+    // ---------------------------------------------------------------
+    //  Perfiles
+    // ---------------------------------------------------------------
+    // Campos que el propio usuario puede editar desde su perfil / constancia
+    function ownProfileEditableKeys() {
+      return [
+        'name', 'telefono', 'bio', 'avatar_url', 'updated_at',
+        'promedio_general', 'constancia_url', 'constancia_nombre',
+        'constancia_tipo', 'constancia_updated_at'
+      ];
+    }
+
+    // Solo se validan los campos que cambian (los perfiles antiguos pueden traer datos heredados)
+    function validOwnProfileFields(data, keys) {
+      return (!('name' in keys) || isReqStr(data.name, 120))
+        && (!('telefono' in keys) || (isStr(data.telefono, 20) && data.telefono.matches('^[0-9+ -]*$')))
+        && (!('bio' in keys) || isStr(data.bio, 280))
+        && (!('avatar_url' in keys) || isSafeAvatar(data.avatar_url))
+        && (!('updated_at' in keys) || isStr(data.updated_at, 40) || data.updated_at is timestamp)
+        && (!('promedio_general' in keys)
+          || (isNum(data.promedio_general) && data.promedio_general >= 0 && data.promedio_general <= 10))
+        && (!('constancia_url' in keys) || data.constancia_url == '' || isSafeDocUrl(data.constancia_url))
+        && (!('constancia_nombre' in keys) || isStr(data.constancia_nombre, 200))
+        && (!('constancia_tipo' in keys) || isStr(data.constancia_tipo, 100))
+        && (!('constancia_updated_at' in keys) || data.constancia_updated_at == request.time);
+    }
+
+    function validProfileCreate() {
       let data = request.resource.data;
-      let booking = get(bookingPath(reviewId)).data;
+      return data.keys().hasAll(['career_id', 'email', 'matricula', 'name', 'role'])
+        && data.keys().hasOnly(['career_id', 'email', 'matricula', 'name', 'role'])
+        && data.role == 'student'
+        && data.career_id in ['it', 'bio', 'gastro', 'mkt']
+        && isValidMatricula(data.matricula)
+        && isReqStr(data.name, 120)
+        && data.email is string
+        && data.email.lower() == request.auth.token.get('email', '').lower();
+    }
+
+    match /profiles/{userId} {
+      // El dueño y el admin leen todo; los perfiles de tutores aprobados son visibles
+      // para usuarios autenticados (catálogo de tutores). Los alumnos no se exponen.
+      allow get, list: if isSignedIn() && (
+        uid() == userId
+        || isAdmin()
+        || resource.data.get('role', '') == 'tutor'
+      );
+
+      // Registro: siempre como estudiante, con su propio correo y matrícula válida
+      allow create: if isSignedIn() && (
+        (uid() == userId && validProfileCreate())
+        || isAdmin()
+      );
+
+      // El usuario edita solo datos personales: nunca rol, correo, matrícula ni carrera
+      allow update: if isSignedIn() && (
+        isAdmin()
+        || (
+          uid() == userId
+          && changed().hasOnly(ownProfileEditableKeys())
+          && validOwnProfileFields(request.resource.data, changed())
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    //  Solicitudes para ser tutor
+    // ---------------------------------------------------------------
+    function solicitudConstanciaKeys() {
+      return ['promedio_general', 'constancia_url', 'constancia_nombre', 'constancia_tipo'];
+    }
+
+    function validSolicitudCreate() {
+      let data = request.resource.data;
       return data.keys().hasAll([
-          'booking_id', 'tutor_id', 'estudiante_id', 'estrellas', 'comentario', 'created_at'
+          'calificacion_materia', 'created_at', 'descripcion', 'disponibilidad_horaria',
+          'estado', 'estudiante_carrera', 'estudiante_id', 'estudiante_matricula',
+          'estudiante_nombre', 'materia_principal'
         ])
         && data.keys().hasOnly([
-          'booking_id', 'tutor_id', 'estudiante_id', 'estudiante_nombre', 'subject_name',
-          'estrellas', 'comentario', 'created_at'
+          'estudiante_id', 'estudiante_nombre', 'estudiante_matricula', 'estudiante_carrera',
+          'cuatrimestre', 'materia_principal', 'calificacion_materia', 'tarifa_hora',
+          'dias_disponibles', 'horarios_disponibles', 'disponibilidad_horaria', 'modalidad',
+          'descripcion', 'estado', 'promedio_general', 'constancia_url', 'constancia_nombre',
+          'constancia_tipo', 'created_at'
         ])
-        && data.booking_id == reviewId
-        && data.estudiante_id == request.auth.uid
-        && isBookingStudent(booking)
-        && booking.tutor_id == data.tutor_id
-        && booking.estado in ['confirmada', 'aceptada', 'completada']
-        && data.estrellas is int
-        && data.estrellas >= 1
-        && data.estrellas <= 5
-        && data.comentario is string
-        && data.comentario.size() <= 500
-        && data.created_at is string
-        && data.get('estudiante_nombre', '') is string
-        && data.get('subject_name', '') is string
-        && getAfter(bookingPath(reviewId)).data.get('resena_enviada', false) == true
-        && getAfter(ratingPath(data.tutor_id)).data.get('ultima_resena', '') == reviewId;
+        && data.estudiante_id == uid()
+        && data.estado == 'pendiente'
+        && data.created_at == request.time
+        && isReqStr(data.estudiante_matricula, 20)
+        && isReqStr(data.estudiante_nombre, 120)
+        && isReqStr(data.estudiante_carrera, 20)
+        && isReqStr(data.materia_principal, 120)
+        && isReqStr(data.disponibilidad_horaria, 500)
+        && isReqStr(data.descripcion, 1000)
+        && isStr(data.get('cuatrimestre', ''), 20)
+        && data.get('modalidad', 'Virtual') == 'Virtual'
+        && isNum(data.calificacion_materia)
+        && data.calificacion_materia >= 8.0
+        && data.calificacion_materia <= 10.0
+        && (!('tarifa_hora' in data)
+          || (isNum(data.tarifa_hora) && (data.tarifa_hora == 0 || (data.tarifa_hora >= 50 && data.tarifa_hora <= 150))))
+        && (!('dias_disponibles' in data) || (data.dias_disponibles is list && data.dias_disponibles.size() <= 7))
+        && (!('horarios_disponibles' in data) || (data.horarios_disponibles is list && data.horarios_disponibles.size() <= 24))
+        && (!('promedio_general' in data)
+          || (isNum(data.promedio_general) && data.promedio_general >= 8.0 && data.promedio_general <= 10.0))
+        && (!('constancia_url' in data) || isSafeDocUrl(data.constancia_url))
+        && isStr(data.get('constancia_nombre', ''), 200)
+        && isStr(data.get('constancia_tipo', ''), 100);
     }
 
-    // Promedio del tutor: solo puede avanzar en exactamente la reseña nueva de esta transacción
-    function validRatingWrite(tutorId, prevEstrellas, prevResenas) {
-      let data = request.resource.data;
-      let review = getAfter(reviewPath(data.ultima_resena)).data;
-      return data.keys().hasOnly([
-          'tutor_id', 'total_estrellas', 'total_resenas', 'promedio', 'actualizado_en', 'ultima_resena'
-        ])
-        && data.tutor_id == tutorId
-        && isNonEmptyString(data.ultima_resena)
-        && !exists(reviewPath(data.ultima_resena))
-        && review.tutor_id == tutorId
-        && review.estudiante_id == request.auth.uid
-        && data.total_resenas == prevResenas + 1
-        && data.total_estrellas == prevEstrellas + review.estrellas
-        && data.promedio is number
-        && math.abs(data.promedio - float(data.total_estrellas) / float(data.total_resenas)) < 0.01
-        && data.actualizado_en is string;
-    }
-
-    // Perfiles de estudiantes y administradores
-    match /profiles/{userId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn()
-        && (request.auth.uid == userId || isAdmin())
-        && validProfileData(request.resource.data)
-        && (request.resource.data.role != 'admin' || isAdmin());
-      allow delete: if isAdmin();
-    }
-
-    // Solicitudes para ser tutor
     match /solicitudes_tutor/{solicitudId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && validSolicitudCreate(request.resource.data);
-      allow update: if isAdmin() || (
-        isSignedIn() &&
-        resource.data.estudiante_id == request.auth.uid &&
-        request.resource.data.estado == resource.data.estado &&
-        request.resource.data.estudiante_id == resource.data.estudiante_id
+      // Pendientes y rechazadas: solo el alumno y el admin. Aprobadas: catálogo público interno.
+      allow get, list: if isSignedIn() && (
+        resource.data.estudiante_id == uid()
+        || isAdmin()
+        || resource.data.estado == 'aprobado'
       );
+
+      allow create: if isSignedIn() && validSolicitudCreate();
+
+      // El alumno solo puede actualizar su constancia/promedio; jamás la materia,
+      // calificación, tarifa ni el estado (evita escalar a tutor de otra materia).
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && resource.data.estudiante_id == uid()
+        && changed().hasOnly(solicitudConstanciaKeys())
+        && isNum(request.resource.data.promedio_general)
+        && request.resource.data.promedio_general >= 8.0
+        && request.resource.data.promedio_general <= 10.0
+        && isSafeDocUrl(request.resource.data.constancia_url)
+        && isStr(request.resource.data.get('constancia_nombre', ''), 200)
+        && isStr(request.resource.data.get('constancia_tipo', ''), 100)
+      );
+
       allow delete: if isAdmin();
     }
 
-    // Catálogo universitario: carreras, materias y tutores
+    // ---------------------------------------------------------------
+    //  Catálogo universitario: carreras, materias y tutores (lectura pública)
+    // ---------------------------------------------------------------
     match /careers/{careerId} {
       allow read: if true;
       allow write: if isAdmin()
@@ -231,33 +300,290 @@ service cloud.firestore {
         && request.resource.data.keys().hasAll(['age', 'description', 'hours', 'name', 'rating'])
         && isNonEmptyString(request.resource.data.name)
         && request.resource.data.hours is list
-        && (request.resource.data.rating is int || request.resource.data.rating is float)
+        && isNum(request.resource.data.rating)
         && request.resource.data.rating >= 0
         && request.resource.data.rating <= 10;
     }
 
-    // Reservas de tutorías virtuales
-    match /bookings/{bookingId} {
+    // ---------------------------------------------------------------
+    //  Horarios ocupados (evita choques sin exponer las reservas de otros)
+    //  id = <tutorId>__<fecha_sesion_iso o fecha_hora con caracteres no alfanuméricos → '_'>
+    // ---------------------------------------------------------------
+    function slotKeyFor(b) {
+      return b.tutor_id + '__' + (
+        b.get('fecha_sesion_iso', '') != '' ? b.fecha_sesion_iso : b.fecha_hora
+      ).replace('[^A-Za-z0-9]', '_');
+    }
+
+    // Libre si no existe o si la reserva que lo ocupaba fue rechazada, cancelada o eliminada
+    function slotIsFree(slotId) {
+      return !exists(slotPath(slotId))
+        || !exists(bookingPath(get(slotPath(slotId)).data.booking_id))
+        || get(bookingPath(get(slotPath(slotId)).data.booking_id)).data.get('estado', '')
+          in ['rechazada', 'cancelada'];
+    }
+
+    match /booking_slots/{slotId} {
+      // Solo contiene tutor_id y booking_id: no revela quién reservó ni datos privados
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && validBookingCreate(request.resource.data);
+
+      // Se escribe en el mismo batch que la reserva del alumno
+      allow create, update: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['tutor_id', 'booking_id'])
+        && isNonEmptyString(request.resource.data.booking_id)
+        && slotIsFree(slotId)
+        && getAfter(bookingPath(request.resource.data.booking_id)).data.get('estudiante_id', '') == uid()
+        && getAfter(bookingPath(request.resource.data.booking_id)).data.tutor_id == request.resource.data.tutor_id
+        && slotKeyFor(getAfter(bookingPath(request.resource.data.booking_id)).data) == slotId;
+
+      // Se libera cuando el tutor rechaza o el admin lo decide
+      // (resource == null: reservas antiguas sin horario registrado; borrar algo inexistente no hace nada)
+      allow delete: if isSignedIn() && (
+        resource == null
+        || isAdmin()
+        || resource.data.tutor_id == uid()
+        || get(bookingPath(resource.data.booking_id)).data.get('estudiante_id', '') == uid()
+      );
+    }
+
+    // ---------------------------------------------------------------
+    //  Reservas de tutorías virtuales
+    // ---------------------------------------------------------------
+    function isBookingStudent(data) {
+      return data.get('estudiante_id', '') == uid()
+        || data.get('student_id', '') == uid();
+    }
+
+    function isBookingParticipant(data) {
+      return isBookingStudent(data) || data.get('tutor_id', '') == uid();
+    }
+
+    function validBookingCreate(bookingId) {
+      let data = request.resource.data;
+      return data.keys().hasAll([
+          'created_at', 'estado', 'estudiante_id', 'fecha_hora', 'modalidad',
+          'subject_id', 'tutor_id', 'monto_tutor', 'monto_total', 'estado_pago'
+        ])
+        && data.keys().hasOnly([
+          'student_id', 'student_name', 'estudiante_id', 'estudiante_nombre',
+          'estudiante_matricula', 'tutor_id', 'tutor_name', 'subject_id', 'subject_name',
+          'fecha_hora', 'fecha_sesion_iso', 'modalidad', 'tarifa_tutor', 'monto_tutor',
+          'comision_plataforma', 'monto_total', 'estado', 'estado_pago', 'folio',
+          'tutor_entro_sala', 'estudiante_entro_sala', 'recordatorio_24h_enviado',
+          'recordatorio_1h_enviado', 'created_at', 'metodo_pago', 'referencia_pago',
+          'pago_simulado', 'ultimos_4'
+        ])
+        // Identidad: el alumno solo reserva a su nombre y con un tutor aprobado distinto de él
+        && data.estudiante_id == uid()
+        && data.get('student_id', uid()) == uid()
+        && isNonEmptyString(data.tutor_id)
+        && data.tutor_id != uid()
+        && isApprovedTutor(data.tutor_id)
+        // Estado inicial obligatorio
+        && data.estado == 'pendiente'
+        && data.modalidad == 'Virtual'
+        && data.get('tutor_entro_sala', false) == false
+        && data.get('estudiante_entro_sala', false) == false
+        && data.get('recordatorio_24h_enviado', false) == false
+        && data.get('recordatorio_1h_enviado', false) == false
+        // Textos acotados
+        && isReqStr(data.subject_id, 200)
+        && isStr(data.get('subject_name', ''), 200)
+        && isReqStr(data.fecha_hora, 100)
+        // Fecha exacta de la sesión: vacía (sin fecha calculada) o en el futuro con formato ISO UTC
+        && (data.get('fecha_sesion_iso', '') == ''
+          || (isIsoZ(data.fecha_sesion_iso) && data.fecha_sesion_iso > isoOf(request.time)))
+        && isStr(data.get('student_name', ''), 120)
+        && isStr(data.get('estudiante_nombre', ''), 120)
+        && isStr(data.get('estudiante_matricula', ''), 20)
+        && isStr(data.get('tutor_name', ''), 120)
+        && isStr(data.get('folio', ''), 20)
+        && isStr(data.created_at, 40)
+        && isStr(data.get('metodo_pago', ''), 40)
+        && isStr(data.get('referencia_pago', ''), 60)
+        && data.get('pago_simulado', true) is bool
+        // Nunca se guarda la tarjeta completa: a lo más los últimos 4 dígitos
+        && (!('ultimos_4' in data) || (data.ultimos_4 is string && data.ultimos_4.matches('^[0-9]{4}$')))
+        // Montos coherentes (tarifa máxima permitida por la plataforma: $150 + 10%)
+        && isNum(data.monto_tutor)
+        && data.monto_tutor >= 0
+        && data.monto_tutor <= 150
+        && isNum(data.get('comision_plataforma', 0))
+        && data.get('tarifa_tutor', data.monto_tutor) == data.monto_tutor
+        && isNum(data.monto_total)
+        && math.abs(data.monto_total - (data.monto_tutor + data.get('comision_plataforma', 0))) < 0.01
+        && math.abs(data.get('comision_plataforma', 0) - data.monto_tutor * 0.1) < 0.01
+        && (
+          (data.estado_pago == 'gratuito' && data.monto_total == 0)
+          || (data.estado_pago == 'retenido_garantia' && data.monto_total > 0)
+        )
+        // El horario debe quedar reservado en la misma escritura (sin choques)
+        && getAfter(slotPath(slotKeyFor(data))).data.booking_id == bookingId;
+    }
+
+    // --- Transiciones permitidas para el tutor ---
+    function tutorAccepts() {
+      let after = request.resource.data;
+      return resource.data.estado == 'pendiente'
+        && after.estado == 'aceptada'
+        && changed().hasOnly(['estado', 'updated_at', 'sala_videollamada', 'enlace_videollamada'])
+        && isReqStr(after.sala_videollamada, 80)
+        && after.sala_videollamada.matches('^[A-Za-z0-9-]+$')
+        && after.enlace_videollamada == 'https://meet.jit.si/' + after.sala_videollamada
+        && isStr(after.get('updated_at', ''), 40);
+    }
+
+    function tutorRejects() {
+      let after = request.resource.data;
+      return resource.data.estado == 'pendiente'
+        && after.estado == 'rechazada'
+        && changed().hasOnly(['estado', 'estado_pago', 'updated_at'])
+        && (
+          after.get('estado_pago', '') == resource.data.get('estado_pago', '')
+          || (resource.data.get('estado_pago', '') == 'retenido_garantia' && after.estado_pago == 'reembolsado')
+        )
+        && isStr(after.get('updated_at', ''), 40);
+    }
+
+    function tutorUploadsEvidence() {
+      let after = request.resource.data;
+      return resource.data.estado in ['aceptada', 'confirmada']
+        && changed().hasOnly([
+          'evidencia_captura', 'evidencia_tipo', 'evidencia_notas', 'evidencia_subida_en', 'updated_at'
+        ])
+        && isImageDataUrl(after.evidencia_captura, 900000)
+        && isStr(after.get('evidencia_tipo', ''), 60)
+        && isStr(after.get('evidencia_notas', ''), 1000)
+        && isStr(after.get('evidencia_subida_en', ''), 40)
+        && isStr(after.get('updated_at', ''), 40);
+    }
+
+    // Liberar el cobro: solo con la sesión aceptada, YA TERMINADA, evidencia subida y pago en garantía
+    function tutorReleasesPayment() {
+      let after = request.resource.data;
+      return resource.data.estado in ['aceptada', 'confirmada']
+        && (resource.data.get('fecha_sesion_iso', '') == '' || sessionTimeOver(resource.data))
+        && resource.data.get('evidencia_captura', '') != ''
+        && after.estado == 'completada'
+        && after.estado_pago == 'liberado'
+        && resource.data.get('estado_pago', '') in ['retenido_garantia', 'gratuito']
+        && changed().hasOnly(['estado', 'estado_pago', 'liberado_en', 'updated_at'])
+        && isStr(after.get('liberado_en', ''), 40)
+        && isStr(after.get('updated_at', ''), 40);
+    }
+
+    function tutorMarksAttendance() {
+      let after = request.resource.data;
+      return resource.data.estado in ['aceptada', 'confirmada']
+        && changed().hasOnly(['tutor_joined', 'tutor_joined_at', 'tutor_entro_sala'])
+        && after.get('tutor_joined', true) == true
+        && after.get('tutor_entro_sala', true) == true
+        && isStr(after.get('tutor_joined_at', ''), 40);
+    }
+
+    function validTutorBookingUpdate() {
+      return tutorAccepts()
+        || tutorRejects()
+        || tutorUploadsEvidence()
+        || tutorReleasesPayment()
+        || tutorMarksAttendance();
+    }
+
+    // El estudiante solo puede registrar su propia asistencia a la videollamada
+    function validStudentBookingUpdate() {
+      let after = request.resource.data;
+      return resource.data.estado in ['aceptada', 'confirmada']
+        && changed().hasOnly(['student_joined', 'student_joined_at', 'estudiante_entro_sala', 'updated_at'])
+        && after.get('student_joined', true) == true
+        && after.get('estudiante_entro_sala', true) == true
+        && isStr(after.get('student_joined_at', ''), 40);
+    }
+
+    // El alumno marca su reserva como calificada en la misma transacción en que crea la reseña
+    function validStudentReviewUpdate(bookingId) {
+      return changed().hasOnly(['resena_enviada', 'resena_estrellas'])
+        && resource.data.get('resena_enviada', false) != true
+        && request.resource.data.resena_enviada == true
+        && !exists(reviewPath(bookingId))
+        && getAfter(reviewPath(bookingId)).data.estrellas == request.resource.data.resena_estrellas;
+    }
+
+    match /bookings/{bookingId} {
+      // Solo los participantes de la asesoría y el admin (datos personales, enlaces y evidencias)
+      allow get, list: if isSignedIn() && (isBookingParticipant(resource.data) || isAdmin());
+
+      allow create: if isSignedIn() && validBookingCreate(bookingId);
+
       allow update: if isSignedIn() && (
         isAdmin()
-        || (resource.data.tutor_id == request.auth.uid && validTutorBookingUpdate())
+        || (resource.data.tutor_id == uid() && validTutorBookingUpdate())
         || (isBookingStudent(resource.data)
           && (validStudentBookingUpdate() || validStudentReviewUpdate(bookingId)))
       );
+
       allow delete: if isAdmin();
     }
 
-    // Reseñas de alumnos a tutores (backend vía /api/reviews o cliente en transacción).
-    // Son inmutables: no se editan ni se borran desde el cliente.
+    // ---------------------------------------------------------------
+    //  Reseñas y ranking de tutores
+    // ---------------------------------------------------------------
+    // Reseña: una por reserva (id = id de la reserva), solo del alumno, con la asesoría aceptada.
+    // Debe escribirse junto con el promedio del tutor y la marca en la reserva (transacción).
+    function validReviewCreate(reviewId) {
+      let data = request.resource.data;
+      let booking = get(bookingPath(reviewId)).data;
+      return data.keys().hasAll([
+          'booking_id', 'tutor_id', 'estudiante_id', 'estrellas', 'comentario', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'booking_id', 'tutor_id', 'estudiante_id', 'estudiante_nombre', 'subject_name',
+          'estrellas', 'comentario', 'created_at'
+        ])
+        && data.booking_id == reviewId
+        && data.estudiante_id == uid()
+        && isBookingStudent(booking)
+        && booking.tutor_id == data.tutor_id
+        && booking.estado in ['confirmada', 'aceptada', 'completada']
+        // Solo DESPUÉS de la sesión: por su fecha exacta o, en reservas antiguas sin fecha, ya completada
+        && (sessionTimeOver(booking)
+          || (!isIsoZ(booking.get('fecha_sesion_iso', '')) && booking.estado == 'completada'))
+        && data.estrellas is int
+        && data.estrellas >= 1
+        && data.estrellas <= 5
+        && isStr(data.comentario, 500)
+        && isStr(data.created_at, 40)
+        && isStr(data.get('estudiante_nombre', ''), 120)
+        && isStr(data.get('subject_name', ''), 200)
+        && getAfter(bookingPath(reviewId)).data.get('resena_enviada', false) == true
+        && getAfter(ratingPath(data.tutor_id)).data.get('ultima_resena', '') == reviewId;
+    }
+
+    // Promedio del tutor: solo puede avanzar en exactamente la reseña nueva de esta transacción
+    function validRatingWrite(tutorId, prevEstrellas, prevResenas) {
+      let data = request.resource.data;
+      let review = getAfter(reviewPath(data.ultima_resena)).data;
+      return data.keys().hasOnly([
+          'tutor_id', 'total_estrellas', 'total_resenas', 'promedio', 'actualizado_en', 'ultima_resena'
+        ])
+        && data.tutor_id == tutorId
+        && isNonEmptyString(data.ultima_resena)
+        && !exists(reviewPath(data.ultima_resena))
+        && review.tutor_id == tutorId
+        && review.estudiante_id == uid()
+        && data.total_resenas == prevResenas + 1
+        && data.total_estrellas == prevEstrellas + review.estrellas
+        && data.promedio is number
+        && math.abs(data.promedio - float(data.total_estrellas) / float(data.total_resenas)) < 0.01
+        && isStr(data.actualizado_en, 40);
+    }
+
+    // Reseñas inmutables: no se editan ni se borran desde el cliente
     match /reviews/{reviewId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && validReviewCreate(reviewId);
       allow update, delete: if false;
     }
 
-    // Promedio de estrellas por tutor (se actualiza junto con cada reseña nueva)
     match /tutor_ratings/{tutorId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && validRatingWrite(tutorId, 0, 0);
@@ -269,60 +595,82 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Bitácora de auditoría (solo lectura para admin; escritura exclusiva del servidor)
+    // ---------------------------------------------------------------
+    //  Bitácora de auditoría (solo lectura para admin; escritura exclusiva del servidor)
+    // ---------------------------------------------------------------
     match /bitacora_auditoria/{logId} {
       allow read: if isAdmin();
       allow write: if false;
     }
 
-    // Notificaciones internas en tiempo real (get y list separados para consultas onSnapshot)
+    // ---------------------------------------------------------------
+    //  Notificaciones internas
+    // ---------------------------------------------------------------
+    function validNotificationShape() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['user_id', 'title', 'message', 'type', 'route', 'read', 'created_at', 'booking_id'])
+        && isReqStr(data.user_id, 128)
+        && isReqStr(data.title, 150)
+        && isStr(data.message, 600)
+        // Solo rutas internas de la app (evita enlaces a sitios externos o javascript:)
+        && data.route is string
+        && data.route.size() <= 100
+        && data.route.matches('^/([?][A-Za-z0-9=&_-]*)?$')
+        && data.read == false
+        && data.created_at == request.time
+        && isStr(data.get('booking_id', ''), 128);
+    }
+
+    function notifBooking() {
+      return get(bookingPath(request.resource.data.booking_id)).data;
+    }
+
     match /notifications/{notificationId} {
-      allow get, list: if isSignedIn() && resource.data.user_id == request.auth.uid;
+      allow get, list: if isSignedIn() && resource.data.user_id == uid();
+
       allow update: if isSignedIn()
-        && resource.data.user_id == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && resource.data.user_id == uid()
+        && changed().hasOnly(['read'])
         && request.resource.data.read == true;
+
       // Creación desde el cliente (modo Firebase Hosting, sin backend):
       //  - El admin notifica al alumno el resultado de su solicitud de tutor.
       //  - El alumno notifica al tutor una reserva que él mismo acaba de crear.
       //  - El tutor notifica al alumno si aceptó o rechazó su reserva.
       //  - El alumno notifica al tutor la reseña que acaba de dejar.
       allow create: if isSignedIn()
-        && request.resource.data.keys().hasOnly(['user_id', 'title', 'message', 'type', 'route', 'read', 'created_at', 'booking_id'])
-        && isNonEmptyString(request.resource.data.user_id)
-        && isNonEmptyString(request.resource.data.title)
-        && request.resource.data.message is string
-        && request.resource.data.route is string
-        && request.resource.data.read == false
-        && request.resource.data.created_at == request.time
+        && validNotificationShape()
         && (
           (isAdmin() && request.resource.data.type in ['tutor_approved', 'tutor_rejected'])
           || (
             request.resource.data.type == 'booking_new'
             && isNonEmptyString(request.resource.data.booking_id)
-            && exists(/databases/$(database)/documents/bookings/$(request.resource.data.booking_id))
-            && isBookingStudent(bookingData(request.resource.data.booking_id))
-            && bookingData(request.resource.data.booking_id).tutor_id == request.resource.data.user_id
+            && exists(bookingPath(request.resource.data.booking_id))
+            && isBookingStudent(notifBooking())
+            && notifBooking().tutor_id == request.resource.data.user_id
           )
           || (
             request.resource.data.type in ['booking_accepted', 'booking_rejected']
             && isNonEmptyString(request.resource.data.booking_id)
-            && exists(/databases/$(database)/documents/bookings/$(request.resource.data.booking_id))
-            && bookingData(request.resource.data.booking_id).tutor_id == request.auth.uid
+            && exists(bookingPath(request.resource.data.booking_id))
+            && notifBooking().tutor_id == uid()
             && (
-              bookingData(request.resource.data.booking_id).get('estudiante_id', '') == request.resource.data.user_id
-              || bookingData(request.resource.data.booking_id).get('student_id', '') == request.resource.data.user_id
+              notifBooking().get('estudiante_id', '') == request.resource.data.user_id
+              || notifBooking().get('student_id', '') == request.resource.data.user_id
             )
           )
           || (
             request.resource.data.type == 'review_new'
             && isNonEmptyString(request.resource.data.booking_id)
             && exists(reviewPath(request.resource.data.booking_id))
-            && get(reviewPath(request.resource.data.booking_id)).data.estudiante_id == request.auth.uid
+            && get(reviewPath(request.resource.data.booking_id)).data.estudiante_id == uid()
             && get(reviewPath(request.resource.data.booking_id)).data.tutor_id == request.resource.data.user_id
           )
         );
+
       allow delete: if false;
     }
+
+    // Cualquier otra colección queda bloqueada por defecto
   }
 }

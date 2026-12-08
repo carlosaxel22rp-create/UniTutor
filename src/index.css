@@ -31,6 +31,26 @@
   --orb-1: rgba(37, 99, 235, 0.38);
   --orb-2: rgba(99, 102, 241, 0.26);
   --orb-3: rgba(56, 189, 248, 0.16);
+
+  /* Estilo "vidrio luminoso": brillos suaves azul / índigo / cielo */
+  --glow-blue: rgba(59, 130, 246, 0.45);
+  --glow-soft: rgba(96, 165, 250, 0.18);
+  --card-sheen: linear-gradient(155deg, rgba(96, 165, 250, 0.11) 0%, rgba(96, 165, 250, 0) 38%,
+      rgba(129, 140, 248, 0) 62%, rgba(129, 140, 248, 0.09) 100%);
+  --card-border: rgba(125, 170, 255, 0.16);
+  --card-border-hover: rgba(125, 175, 255, 0.42);
+  --card-shadow: 0 14px 40px -20px rgba(37, 99, 235, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 0 28px -14px rgba(96, 165, 250, 0.35);
+  --card-shadow-hover: 0 0 0 1px rgba(96, 165, 250, 0.12), 0 18px 44px -18px rgba(59, 130, 246, 0.7),
+    0 0 26px -10px rgba(56, 189, 248, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --stars: radial-gradient(1px 1px at 12% 18%, rgba(255, 255, 255, 0.45), transparent 60%),
+    radial-gradient(1px 1px at 68% 8%, rgba(191, 219, 254, 0.4), transparent 60%),
+    radial-gradient(1.5px 1.5px at 84% 44%, rgba(255, 255, 255, 0.35), transparent 60%),
+    radial-gradient(1px 1px at 32% 62%, rgba(165, 180, 252, 0.35), transparent 60%),
+    radial-gradient(1px 1px at 52% 86%, rgba(255, 255, 255, 0.3), transparent 60%),
+    radial-gradient(1.5px 1.5px at 6% 78%, rgba(125, 211, 252, 0.3), transparent 60%),
+    radial-gradient(1px 1px at 92% 92%, rgba(255, 255, 255, 0.3), transparent 60%);
+  --nav-bg: rgba(8, 14, 32, 0.72);
 }
 
 html.light {
@@ -56,6 +76,22 @@ html.light {
   --orb-1: rgba(59, 130, 246, 0.28);
   --orb-2: rgba(129, 140, 248, 0.22);
   --orb-3: rgba(148, 163, 184, 0.35);
+
+  --glow-blue: rgba(37, 99, 235, 0.28);
+  --glow-soft: rgba(37, 99, 235, 0.1);
+  --card-sheen: linear-gradient(155deg, rgba(59, 130, 246, 0.08) 0%, rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0) 60%, rgba(99, 102, 241, 0.07) 100%);
+  --card-border: rgba(96, 140, 220, 0.24);
+  --card-border-hover: rgba(37, 99, 235, 0.45);
+  --card-shadow: 0 14px 36px -22px rgba(30, 64, 175, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --card-shadow-hover: 0 0 0 1px rgba(37, 99, 235, 0.1), 0 18px 40px -20px rgba(37, 99, 235, 0.45),
+    0 0 24px -12px rgba(56, 189, 248, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --stars: radial-gradient(1.5px 1.5px at 12% 18%, rgba(37, 99, 235, 0.18), transparent 60%),
+    radial-gradient(1.5px 1.5px at 68% 8%, rgba(99, 102, 241, 0.16), transparent 60%),
+    radial-gradient(2px 2px at 84% 44%, rgba(37, 99, 235, 0.14), transparent 60%),
+    radial-gradient(1.5px 1.5px at 32% 62%, rgba(56, 189, 248, 0.16), transparent 60%),
+    radial-gradient(1.5px 1.5px at 52% 86%, rgba(37, 99, 235, 0.14), transparent 60%);
+  --nav-bg: rgba(255, 255, 255, 0.72);
 
   /* Escala slate invertida: los componentes escritos para modo oscuro
      se adaptan automáticamente (fondos claros, textos oscuros). */
@@ -92,6 +128,9 @@ html.light {
    (z-index negativo) se vean detrás del contenido. */
 html {
   background-color: var(--page-bg);
+  background-image: var(--stars);
+  background-size: 560px 560px;
+  background-attachment: fixed;
   color: var(--ink);
 }
 
@@ -151,6 +190,7 @@ body::after {
 .bg-\[\#0F172A\],
 .bg-\[\#0F172A\]\/80 {
   background-color: var(--glass-bg) !important;
+  background-image: var(--card-sheen);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
   backdrop-filter: blur(var(--glass-blur)) saturate(150%);
   box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
@@ -160,8 +200,25 @@ body::after {
   background-color: var(--glass-bg-strong) !important;
 }
 
+/* Barra de navegación: vidrio que cambia con el tema (antes quedaba oscura en modo claro) */
+.bg-\[\#0F172A\]\/90 {
+  background-color: var(--nav-bg) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border-bottom-color: var(--card-border) !important;
+  box-shadow: 0 10px 30px -20px var(--glow-blue), inset 0 -1px 0 var(--glow-soft);
+}
+
 .from-\[\#151E32\] {
   --tw-gradient-from: var(--glass-bg-strong) !important;
+}
+
+/* Degradados de color hacia el fondo oscuro fijo (tarjetas de saldo) → vidrio según el tema */
+.to-\[\#151E32\] {
+  --tw-gradient-to: var(--glass-bg-strong) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: var(--card-shadow);
 }
 
 html.light .to-slate-900 {
@@ -170,6 +227,55 @@ html.light .to-slate-900 {
 
 html.light .from-emerald-950\/40 {
   --tw-gradient-from: rgba(16, 185, 129, 0.1) !important;
+}
+
+/* ---------- Tarjetas de "vidrio luminoso" ----------
+   Bordes con brillo azul suave, reflejo diagonal y halo al pasar el cursor. */
+:is(.bg-\[\#151E32\], .bg-\[\#151E32\]\/60, .bg-\[\#151E32\]\/50, .bg-\[\#111827\]).border,
+:is(.rounded-2xl, .rounded-3xl):is(.bg-slate-800, .bg-slate-800\/80) {
+  border-color: var(--card-border) !important;
+  box-shadow: var(--card-shadow);
+}
+
+:is(.rounded-2xl, .rounded-3xl):is(.bg-slate-800, .bg-slate-800\/80) {
+  background-color: var(--glass-bg) !important;
+  background-image: var(--card-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+}
+
+:is(button, a, [role='button'], .cursor-pointer):is(.rounded-2xl, .rounded-3xl):is(
+    .bg-\[\#151E32\], .bg-slate-800, .bg-slate-800\/80
+  ) {
+  transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease, background-color 0.25s ease;
+}
+:is(button, a, [role='button'], .cursor-pointer):is(.rounded-2xl, .rounded-3xl):is(
+    .bg-\[\#151E32\], .bg-slate-800, .bg-slate-800\/80
+  ):hover {
+  transform: translateY(-2px);
+  border-color: var(--card-border-hover) !important;
+  box-shadow: var(--card-shadow-hover);
+}
+
+/* Elemento seleccionado: anillo luminoso */
+.ring-blue-500.ring-1 {
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.7), 0 0 28px -8px var(--glow-blue), var(--card-shadow) !important;
+}
+
+/* Campos de búsqueda/inputs con brillo al enfocar */
+.focus-within\:border-blue-500:focus-within,
+input.focus\:border-blue-500:focus,
+textarea.focus\:border-blue-500:focus,
+select.focus\:border-blue-500:focus {
+  box-shadow: 0 0 0 4px var(--glow-soft), 0 0 22px -8px var(--glow-blue);
+}
+
+/* Título degradado con un halo tenue */
+.bg-clip-text.bg-gradient-to-r {
+  filter: drop-shadow(0 0 18px rgba(79, 70, 229, 0.28));
+}
+html.light .bg-clip-text.bg-gradient-to-r {
+  filter: none;
 }
 
 /* ---------- Acento principal: azul con brillo ----------
@@ -218,6 +324,26 @@ html.light :is(
   color: #ffffff;
 }
 
+/* En modo claro, "hover:text-white" dejaría el texto blanco sobre fondo claro
+   (pestañas del login, botones de cerrar, filtros, campanita). Se usa tinta
+   oscura, salvo cuando el hover también pinta un fondo de color sólido. */
+html.light .hover\:text-white:hover:not(
+    [class~='hover:bg-red-500'], [class~='hover:bg-red-600'],
+    [class~='hover:bg-blue-500'], [class~='hover:bg-blue-600'],
+    [class~='hover:bg-emerald-500'], [class~='hover:bg-emerald-600'],
+    [class~='hover:bg-orange-500'], [class~='hover:bg-orange-600']
+  ) {
+  color: var(--ink);
+}
+
+/* Variantes hover muy claras → tonos más oscuros en modo claro */
+html.light .hover\:text-blue-300:hover,
+html.light .hover\:text-blue-400:hover { color: #1e40af; }
+html.light .hover\:text-orange-300:hover,
+html.light .hover\:text-orange-400:hover { color: #075985; }
+html.light .hover\:text-emerald-300:hover { color: #065f46; }
+html.light .hover\:text-red-400:hover { color: #991b1b; }
+
 /* Tonos 300/400 pensados para fondo oscuro → más contraste en claro */
 html.light .text-blue-300,
 html.light .text-blue-400 { color: #1d4ed8; }
@@ -262,6 +388,68 @@ html.light .placeholder-slate-500::placeholder { color: #94a3b8; }
   .glass-soft {
     background: var(--glass-bg-soft);
     border: 1px solid var(--glass-border);
+  }
+
+  /* Logotipo: degradado propio por tema para que siempre sea legible */
+  .brand-text {
+    background: linear-gradient(120deg, #ffffff 0%, #e2e8f0 45%, #93c5fd 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 14px rgba(59, 130, 246, 0.35));
+  }
+  html.light .brand-text {
+    background: linear-gradient(120deg, #0f172a 0%, #1e3a8a 55%, #2563eb 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    filter: none;
+  }
+  html.light .brand-icon { color: #2563eb; }
+
+  /* Ícono dentro de una "pastilla" luminosa (estilo tarjetas de estadísticas) */
+  .icon-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 0.9rem;
+    color: #93c5fd;
+    background: radial-gradient(circle at 30% 25%, rgba(96, 165, 250, 0.32), rgba(37, 99, 235, 0.08) 70%);
+    border: 1px solid rgba(125, 175, 255, 0.3);
+    box-shadow: 0 0 18px -6px var(--glow-blue), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: box-shadow 0.25s ease, transform 0.25s ease, color 0.25s ease;
+  }
+  html.light .icon-chip {
+    color: #1d4ed8;
+    background: radial-gradient(circle at 30% 25%, rgba(191, 219, 254, 0.95), rgba(219, 234, 254, 0.5) 70%);
+    border-color: rgba(59, 130, 246, 0.3);
+    box-shadow: 0 6px 16px -8px rgba(37, 99, 235, 0.45), inset 0 1px 0 #fff;
+  }
+  .icon-chip-active,
+  :is(button, a):hover > .icon-chip {
+    color: #e0f2fe;
+    box-shadow: 0 0 24px -4px var(--glow-blue), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    transform: scale(1.05);
+  }
+  html.light .icon-chip-active,
+  html.light :is(button, a):hover > .icon-chip {
+    color: #1e40af;
+  }
+
+  /* Punto con pulso luminoso */
+  .pulse-dot {
+    position: relative;
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.9);
+  }
+  .pulse-dot::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
+    border-radius: 9999px;
+    border: 1px solid rgba(96, 165, 250, 0.6);
+    animation: pulseRing 2.2s ease-out infinite;
   }
 
   .text-ink { color: var(--ink); }
@@ -401,6 +589,11 @@ dialog::backdrop {
   backdrop-filter: blur(6px);
 }
 
+@keyframes pulseRing {
+  from { transform: scale(0.6); opacity: 1; }
+  to { transform: scale(1.8); opacity: 0; }
+}
+
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
@@ -424,4 +617,124 @@ dialog::backdrop {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* =====================================================================
+   ACCESIBILIDAD (menú flotante ♿)
+   Clases en <html>: a11y-text-*, a11y-contrast, a11y-reduce-motion,
+   a11y-spacing, a11y-links. Se aplican antes de pintar (public/theme-init.js).
+   ===================================================================== */
+html.a11y-text-1 { font-size: 112.5%; }
+html.a11y-text-2 { font-size: 125%; }
+html.a11y-text-3 { font-size: 137.5%; }
+
+/* Alto contraste — oscuro */
+html.a11y-contrast {
+  --ink: #ffffff;
+  --ink-muted: #e2e8f0;
+  --glass-bg: #0b1222;
+  --glass-bg-strong: #070d1a;
+  --glass-bg-soft: #111a2e;
+  --glass-border: #94a3b8;
+  --card-border: #94a3b8;
+  --card-border-hover: #60a5fa;
+  --card-sheen: none;
+  --stars: none;
+  --nav-bg: #070d1a;
+  --color-slate-300: #f1f5f9;
+  --color-slate-400: #e2e8f0;
+  --color-slate-500: #cbd5e1;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #64748b;
+  --color-slate-800: #334155;
+  --page-bg: #000000;
+}
+
+/* Alto contraste — claro */
+html.light.a11y-contrast {
+  --ink: #000000;
+  --ink-muted: #1e293b;
+  --glass-bg: #ffffff;
+  --glass-bg-strong: #ffffff;
+  --glass-bg-soft: #f8fafc;
+  --glass-border: #334155;
+  --card-border: #334155;
+  --card-border-hover: #1d4ed8;
+  --nav-bg: #ffffff;
+  --page-bg: #ffffff;
+  --color-slate-300: #0f172a;
+  --color-slate-400: #0f172a;
+  --color-slate-500: #1e293b;
+  --color-slate-600: #334155;
+  --color-slate-700: #475569;
+  --color-slate-800: #cbd5e1;
+}
+
+html.a11y-contrast body::before,
+html.a11y-contrast body::after {
+  display: none;
+}
+html.a11y-contrast *,
+html.a11y-contrast *::before {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  text-shadow: none !important;
+}
+html.a11y-contrast .bg-clip-text.bg-gradient-to-r,
+html.a11y-contrast .brand-text {
+  background: none !important;
+  color: var(--ink) !important;
+  -webkit-text-fill-color: currentColor !important;
+  filter: none !important;
+}
+html.a11y-contrast :is(.text-blue-300, .text-blue-400, .text-orange-400, .text-sky-400) {
+  color: #93c5fd !important;
+}
+html.light.a11y-contrast :is(.text-blue-300, .text-blue-400, .text-orange-400, .text-sky-400) {
+  color: #1e3a8a !important;
+}
+html.a11y-contrast input,
+html.a11y-contrast textarea,
+html.a11y-contrast select {
+  border-color: var(--glass-border) !important;
+}
+html.a11y-contrast ::placeholder {
+  color: var(--ink-muted) !important;
+  opacity: 1 !important;
+}
+
+/* Foco siempre visible (teclado) */
+:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+html.a11y-contrast :focus-visible,
+html.a11y-links :focus-visible {
+  outline: 3px solid #facc15 !important;
+  outline-offset: 3px;
+}
+
+/* Resaltar enlaces y botones de texto */
+html.a11y-links a {
+  text-decoration: underline !important;
+  text-underline-offset: 3px;
+}
+
+/* Espaciado de lectura (útil para dislexia) */
+html.a11y-spacing body * {
+  letter-spacing: 0.03em !important;
+  word-spacing: 0.12em !important;
+}
+html.a11y-spacing :is(p, li, label, h1, h2, h3, h4, h5, h6) {
+  line-height: 1.75 !important;
+}
+
+/* Reducir animaciones */
+html.a11y-reduce-motion *,
+html.a11y-reduce-motion *::before,
+html.a11y-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }

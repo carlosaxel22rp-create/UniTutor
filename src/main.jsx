@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import AccessibilityMenu from './components/AccessibilityMenu.jsx'
 
 const root = createRoot(document.getElementById('root'))
 
@@ -37,6 +38,7 @@ if (missingEnv.length > 0) {
     root.render(
       <StrictMode>
         <App />
+        <AccessibilityMenu />
       </StrictMode>
     )
   })

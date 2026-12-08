@@ -37,6 +37,7 @@ import {
   getSubjectsByCareerAndSemester,
 } from '../lib/catalogData';
 import ConstanciaModal from './ConstanciaModal';
+import { safeDocUrl } from '../lib/safeUrl';
 
 const MIN_CALIFICACION = 8.0;
 const MAX_CALIFICACION = 10.0;
@@ -340,6 +341,11 @@ function FormularioSolicitudTutor({ onBack, session }) {
       return;
     }
 
+    if (!safeDocUrl(constanciaUrl)) {
+      setConstanciaError('El enlace de la constancia debe empezar con https:// (o sube una imagen/PDF).');
+      return;
+    }
+
     setSavingConstancia(true);
     try {
       const user = auth.currentUser;
@@ -418,6 +424,10 @@ function FormularioSolicitudTutor({ onBack, session }) {
       setError(validationError);
       return;
     }
+    if (constanciaUrl && !safeDocUrl(constanciaUrl)) {
+      setError('El enlace de la constancia debe empezar con https:// (o sube una imagen/PDF).');
+      return;
+    }
 
     setLoading(true);
     try {
@@ -431,10 +441,10 @@ function FormularioSolicitudTutor({ onBack, session }) {
 
       const newDocData = {
         estudiante_id: user.uid,
-        estudiante_nombre: session?.name || user.email || 'Estudiante',
+        estudiante_nombre: (session?.name || user.email || 'Estudiante').slice(0, 120),
         estudiante_matricula: session?.matricula || '',
         estudiante_carrera: carreraId,
-        cuatrimestre,
+        cuatrimestre: String(cuatrimestre),
         materia_principal: materiaTrimmed,
         calificacion_materia: parseFloat(calificacion),
         tarifa_hora: tarifaFinal,
@@ -961,7 +971,8 @@ function FormularioSolicitudTutor({ onBack, session }) {
               <textarea
                 id="descripcion-tutor"
                 value={descripcion}
-                onChange={(e) => setDescripcion(e.target.value)}
+                maxLength={1000}
+                onChange={(e) => setDescripcion(e.target.value.slice(0, 1000))}
                 placeholder="Ej. Llevé la materia el cuatrimestre pasado y me gustaría ayudar a otros a entenderla..."
                 rows={4}
                 className="w-full bg-slate-800/60 border border-slate-700 rounded-xl pl-11 pr-4 py-2.5 text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 transition-colors resize-none"

@@ -57,6 +57,7 @@ import {
   combinarFechaYHora,
   obtenerEstadoSalaVideollamada,
   obtenerFechaSesion,
+  sesionFinalizada,
 } from '../lib/dateUtils';
 import { parseTutorSchedule } from '../lib/tutorSchedule';
 import { useTheme } from '../lib/theme';
@@ -109,11 +110,11 @@ function clasificarReserva(booking, ahora) {
   const fecha = obtenerFechaSesion(booking);
   const fin = fecha ? new Date(fecha.getTime() + DURACION_SESION_MIN * 60000) : null;
   const estado = booking.estado || 'pendiente';
-  const activa = estado === 'pendiente' || estado === 'confirmada';
+  const activa = estado === 'pendiente' || estado === 'confirmada' || estado === 'aceptada';
   const proxima = activa && (!fin || fin > ahora);
 
   let estadoVisible = estado;
-  if (!proxima && estado === 'confirmada') estadoVisible = 'completada';
+  if (!proxima && (estado === 'confirmada' || estado === 'aceptada')) estadoVisible = 'completada';
   if (!proxima && estado === 'pendiente') estadoVisible = 'expirada';
 
   return { ...booking, fecha, proxima, estadoVisible };
@@ -399,7 +400,7 @@ export default function ProfilePage({ session, onBack, onSessionUpdate }) {
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     const name = form.name.trim();
-    const telefono = form.telefono.replace(/[^\d+\s-]/g, '').trim();
+    const telefono = form.telefono.replace(/[^\d+ -]/g, '').replace(/ +/g, ' ').trim();
     const bio = form.bio.trim().slice(0, MAX_BIO);
 
     if (name.length < 3) {
@@ -506,8 +507,13 @@ export default function ProfilePage({ session, onBack, onSessionUpdate }) {
   /* ------------------------------ Render helpers ------------------------------ */
 
   const renderReservaItem = (r, index) => {
-    const sala = r.estado === 'confirmada' && r.proxima ? obtenerEstadoSalaVideollamada(r, ahora) : null;
-    const puedeCalificar = r.rol === 'alumno' && r.estadoVisible === 'completada' && !r.resena_enviada;
+    const sala = (r.estado === 'confirmada' || r.estado === 'aceptada') && r.proxima ? obtenerEstadoSalaVideollamada(r, ahora) : null;
+    // Solo se califica DESPUÉS de que la sesión terminó (aunque el tutor ya la haya cerrado)
+    const puedeCalificar =
+      r.rol === 'alumno' &&
+      ['confirmada', 'aceptada', 'completada'].includes(r.estado) &&
+      !r.resena_enviada &&
+      sesionFinalizada(r, ahora);
     return (
       <li
         key={`${r.rol}-${r.id}`}

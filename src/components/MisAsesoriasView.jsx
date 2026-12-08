@@ -24,11 +24,13 @@ import {
   where,
   doc,
   updateDoc,
+  writeBatch,
   addDoc,
   serverTimestamp,
   onSnapshot,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
+import { bookingSlotId } from '../lib/bookingSlots';
 import { apiRequest, hasApiBackend } from '../lib/api';
 import { obtenerEstadoSalaVideollamada, sesionFinalizada } from '../lib/dateUtils';
 import VideoCallModal from './VideoCallModal';
@@ -250,7 +252,15 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
           updated_at: new Date().toISOString(),
           ...extras,
         };
-        await updateDoc(doc(db, 'bookings', bookingId), cambios);
+        if (aceptar) {
+          await updateDoc(doc(db, 'bookings', bookingId), cambios);
+        } else {
+          // Al rechazar se libera el horario para que otro alumno pueda reservarlo
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'bookings', bookingId), cambios);
+          batch.delete(doc(db, 'booking_slots', bookingSlotId(booking)));
+          await batch.commit();
+        }
 
         // Si la notificación falla, la respuesta ya quedó guardada
         try {
@@ -304,6 +314,9 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
       if (!hasApiBackend()) {
         if (!booking.evidencia_captura) {
           throw new Error('Sube la evidencia de la sesión antes de liberar el cobro.');
+        }
+        if (!sesionFinalizada(booking)) {
+          throw new Error('El cobro solo puede liberarse cuando termine la sesión.');
         }
         const ahoraIso = new Date().toISOString();
         cambios = {

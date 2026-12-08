@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { safeDocUrl } from '../lib/safeUrl';
 import {
   FileCheck2,
   X,
@@ -53,7 +54,8 @@ function ConstanciaModal({ tutor, onClose }) {
 
   if (!tutor) return null;
 
-  const docUrl = tutor.constancia_url || '';
+  // Solo https o data-URL de imagen/PDF: bloquea javascript:, data:text/html, etc.
+  const docUrl = safeDocUrl(tutor.constancia_url);
   const docName = tutor.constancia_nombre || 'Constancia_Estudios_Promedio.pdf';
   const docType = tutor.constancia_tipo || '';
   const promedio = tutor.promedio_general || tutor.rating || 9.5;

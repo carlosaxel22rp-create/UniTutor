@@ -17,9 +17,9 @@ import {
   logout,
   validateMatricula,
   validatePassword,
-  DEFAULT_ADMIN_EMAIL,
-  DEFAULT_ADMIN_PASSWORD,
 } from '../lib/auth';
+import PasswordInput from './PasswordInput';
+import BrandLogo from './BrandLogo';
 
 function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'admin'
@@ -93,12 +93,6 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
     setResendMessage('');
     setResendError('');
     resetFields();
-  };
-
-  const fillDefaultAdmin = () => {
-    setEmail(DEFAULT_ADMIN_EMAIL);
-    setPassword(DEFAULT_ADMIN_PASSWORD);
-    setError('');
   };
 
   const handleSubmit = async (e) => {
@@ -196,8 +190,7 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
       <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
         <div className="w-full max-w-md">
           <div className="flex items-center justify-center gap-2 mb-8">
-            <CheckCircle2 className="w-7 h-7 text-blue-500" />
-            <span className="text-2xl font-bold text-white tracking-wide">UniTutor</span>
+            <BrandLogo size="lg" />
           </div>
 
           <div className="bg-[#151E32] border border-blue-500/30 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
@@ -273,8 +266,7 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
     <div className="min-h-screen bg-[#0B1120] text-slate-200 font-sans flex items-center justify-center px-4 py-8 sm:py-12">
       <div className="w-full max-w-md">
         <div className="flex items-center justify-center gap-2 mb-8">
-          <CheckCircle2 className="w-7 h-7 text-blue-500" />
-          <span className="text-2xl font-bold text-white tracking-wide">UniTutor</span>
+          <BrandLogo size="lg" />
           {mode === 'admin' && (
             <span className="ml-1 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full">
               Admin
@@ -325,13 +317,6 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
                   Revisa solicitudes de tutores, aprueba o rechaza postulaciones y consulta el catálogo por materia.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={fillDefaultAdmin}
-                className="shrink-0 text-xs font-semibold text-orange-400 hover:text-orange-300 bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/20 px-2.5 py-1.5 rounded-lg transition-colors"
-              >
-                Usar demo
-              </button>
             </div>
           )}
 
@@ -424,7 +409,7 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
                 enterKeyHint="next"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={mode === 'admin' ? DEFAULT_ADMIN_EMAIL : 'tu.correo@gmail.com'}
+                placeholder={mode === 'admin' ? 'admin@utom.edu.mx' : 'tu.correo@gmail.com'}
                 className="w-full bg-slate-800/60 border border-slate-700 rounded-xl px-4 py-2.5 text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 transition-colors"
                 required
               />
@@ -437,15 +422,14 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
               >
                 Contraseña
               </label>
-              <input
+              <PasswordInput
                 id={mode === 'register' ? 'new-password' : 'current-password'}
                 name="password"
-                type="password"
                 autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 enterKeyHint={mode === 'register' ? 'next' : 'done'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
+                placeholder={mode === 'register' ? 'Mínimo 8 caracteres, letras y números' : 'Tu contraseña'}
                 className="w-full bg-slate-800/60 border border-slate-700 rounded-xl px-4 py-2.5 text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 transition-colors"
                 required
               />
@@ -456,10 +440,9 @@ function AuthScreen({ careers, onAuthSuccess, initialVerificationEmail = '' }) {
                 <label htmlFor="confirm-password" className="block text-sm font-medium text-slate-300 mb-1.5">
                   Confirmar contraseña
                 </label>
-                <input
+                <PasswordInput
                   id="confirm-password"
                   name="confirmPassword"
-                  type="password"
                   autoComplete="new-password"
                   enterKeyHint="done"
                   value={confirmPassword}

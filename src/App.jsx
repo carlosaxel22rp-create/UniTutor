@@ -26,7 +26,8 @@ import {
   query,
   where,
   doc,
-  setDoc,
+  getDoc,
+  writeBatch,
   addDoc,
   serverTimestamp,
 } from 'firebase/firestore';
@@ -42,6 +43,7 @@ import CheckoutModal from './components/CheckoutModal';
 import StarRating from './components/StarRating';
 import ProfilePage from './components/ProfilePage';
 import ThemeToggle from './components/ThemeToggle';
+import BrandLogo from './components/BrandLogo';
 import { getSession, onAuthStateChange, logout } from './lib/auth';
 import { obtenerProximaFechaDia, combinarFechaYHora } from './lib/dateUtils';
 import {
@@ -53,6 +55,7 @@ import {
 } from './lib/catalogData';
 
 import { DEFAULT_DAYS, DEFAULT_HOURS, parseTutorSchedule } from './lib/tutorSchedule';
+import { bookingSlotId } from './lib/bookingSlots';
 
 function App() {
   const [session, setSession] = useState(null);
@@ -197,8 +200,9 @@ function App() {
 
     Promise.all([
       getDocs(collection(db, 'subjects')),
-      getDocs(collection(db, 'solicitudes_tutor')),
-      getDocs(collection(db, 'profiles')),
+      // Solo lo que las reglas permiten ver: solicitudes aprobadas y perfiles de tutores
+      getDocs(query(collection(db, 'solicitudes_tutor'), where('estado', '==', 'aprobado'))),
+      getDocs(query(collection(db, 'profiles'), where('role', '==', 'tutor'))),
       uid
         ? getDocs(query(collection(db, 'bookings'), where('tutor_id', '==', uid)))
         : Promise.resolve(null),
@@ -378,19 +382,6 @@ function App() {
       throw new Error('No puedes agendar una asesoría contigo mismo.');
     }
 
-    // Evita reservar un horario que el tutor ya tiene ocupado
-    const choquesSnap = await getDocs(
-      query(
-        collection(db, 'bookings'),
-        where('tutor_id', '==', tutorId),
-        where('fecha_hora', '==', fechaHora)
-      )
-    );
-    const ocupado = choquesSnap.docs.some((d) =>
-      ['pendiente', 'confirmada', 'aceptada'].includes(d.data().estado)
-    );
-    if (ocupado) throw new Error('Ese horario ya está ocupado. Elige otra fecha u hora.');
-
     const { montoTutor, comision, total } = calcularMontosReserva();
     const subjectId = String(selectedSubject.id || selectedSubject.name);
     const studentName = session.name || user.email || 'Estudiante UTOM';
@@ -401,8 +392,23 @@ function App() {
 
     const bookingRef = doc(collection(db, 'bookings'));
     const folio = `UNI-${bookingRef.id.slice(0, 6).toUpperCase()}`;
+    const fechaSesionIso =
+      fechaSesion && !Number.isNaN(fechaSesion.getTime()) ? fechaSesion.toISOString() : '';
 
-    await setDoc(bookingRef, {
+    // Horario ocupado: se consulta `booking_slots` (no expone las reservas de otros alumnos)
+    const slotRef = doc(
+      db,
+      'booking_slots',
+      bookingSlotId({ tutor_id: tutorId, fecha_sesion_iso: fechaSesionIso, fecha_hora: fechaHora })
+    );
+    const slotSnap = await getDoc(slotRef).catch(() => null);
+    if (slotSnap?.exists()) {
+      throw new Error('Ese horario ya está ocupado. Elige otra fecha u hora.');
+    }
+
+    // Reserva + bloqueo del horario en una sola escritura atómica (las reglas exigen ambas)
+    const batch = writeBatch(db);
+    batch.set(bookingRef, {
       student_id: user.uid,
       student_name: studentName,
       // Campos usados por "Mis asesorías", las reglas y el backend
@@ -414,8 +420,7 @@ function App() {
       subject_id: subjectId,
       subject_name: selectedSubject.name,
       fecha_hora: fechaHora,
-      fecha_sesion_iso:
-        fechaSesion && !Number.isNaN(fechaSesion.getTime()) ? fechaSesion.toISOString() : '',
+      fecha_sesion_iso: fechaSesionIso,
       modalidad: 'Virtual',
       tarifa_tutor: montoTutor,
       monto_tutor: montoTutor,
@@ -431,6 +436,17 @@ function App() {
       created_at: new Date().toISOString(),
       ...pago,
     });
+    batch.set(slotRef, { tutor_id: tutorId, booking_id: bookingRef.id });
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err?.code === 'permission-denied') {
+        throw new Error(
+          'No se pudo agendar: el horario ya no está disponible o el tutor aún no está verificado por la administración.'
+        );
+      }
+      throw err;
+    }
 
     // Aviso al tutor en la campanita; si falla, la reserva ya quedó guardada
     try {
@@ -686,8 +702,7 @@ function App() {
             }}
             className="flex items-center gap-2 text-left shrink-0"
           >
-            <CheckCircle2 className="w-6 h-6 text-blue-500" />
-            <span className="text-lg sm:text-xl font-bold text-white tracking-wide">UniTutor</span>
+            <BrandLogo />
             {isAdmin && (
               <span className="ml-1 px-2 py-0.5 text-[10px] sm:text-xs font-bold uppercase tracking-wider bg-orange-500/15 text-orange-400 border border-orange-500/30 rounded-full flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -923,8 +938,8 @@ function App() {
             {/* HERO SECTION */}
             {!selectedTutor && (
               <div className="mb-10 sm:mb-16 animate-fade-in">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 mb-5">
-                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full glass silver-border mb-5">
+                  <span className="pulse-dot w-2 h-2 rounded-full bg-blue-500"></span>
                   <span className="text-xs font-medium text-slate-300">Asesorías virtuales entre compañeros</span>
                 </div>
 
@@ -940,7 +955,7 @@ function App() {
                 </p>
 
                 <div className="flex flex-col sm:flex-row gap-3 max-w-2xl">
-                  <div className="flex-1 flex items-center bg-slate-800/50 rounded-xl px-4 py-3 border border-slate-700 focus-within:border-blue-500 transition-colors">
+                  <div className="flex-1 flex items-center glass rounded-xl px-4 py-3 focus-within:border-blue-500 transition-all">
                     <input
                       type="text"
                       placeholder="Carrera, materia..."
@@ -977,7 +992,9 @@ function App() {
                               : 'bg-[#151E32] border-slate-800 hover:border-slate-600'
                           }`}
                         >
-                          <Icon className={`w-6 h-6 shrink-0 sm:mb-4 ${isSelected ? 'text-blue-400' : 'text-slate-400'}`} />
+                          <span className={`icon-chip shrink-0 sm:mb-4 ${isSelected ? 'icon-chip-active' : ''}`}>
+                            <Icon className="w-5 h-5" />
+                          </span>
                           <span className="font-semibold text-white text-sm sm:text-base">{career.name}</span>
                         </button>
                       );

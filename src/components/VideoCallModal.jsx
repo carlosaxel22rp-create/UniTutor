@@ -14,6 +14,7 @@ import {
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { apiRequest, hasApiBackend } from '../lib/api';
+import { safeMeetUrl } from '../lib/safeUrl';
 
 // Límite seguro para guardar la captura dentro del documento (Firestore admite 1 MiB por documento)
 const MAX_EVIDENCIA_CHARS = 900000;
@@ -73,8 +74,8 @@ function VideoCallModal({ booking, userName, onClose }) {
 
   const roomName =
     booking.sala_videollamada || `UniTutor-UTOM-${booking.id.slice(0, 8)}`;
-  const externalUrl =
-    booking.enlace_videollamada || `https://meet.jit.si/${roomName}`;
+  // Solo se abren salas de Jitsi Meet (el enlace guardado no puede apuntar a otro sitio)
+  const externalUrl = safeMeetUrl(booking.enlace_videollamada, roomName);
 
   const registrarAsistencia = async () => {
     if (asistenciaRegistradaRef.current || !booking?.id) return;
