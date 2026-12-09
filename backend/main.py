@@ -1,9 +1,11 @@
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import html
+import io
 import logging
 import os
 from pathlib import Path
@@ -16,8 +18,11 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import firebase_admin
 from firebase_admin import auth, credentials, firestore
+import numpy as np
+from PIL import Image
 from pydantic import BaseModel, Field
 import stripe
+import tensorflow as tf
 
 try:
     from dotenv import load_dotenv
@@ -33,6 +38,14 @@ if not firebase_admin._apps:
     firebase_admin.initialize_app(cred)
 
 db = firestore.client()
+
+# Cargar modelo CNN entrenado para auditoría de evidencias de videollamada
+MODELO_EVIDENCIA_PATH = BASE_DIR / "modelo_evidencia_unitutor.keras"
+MODELO_EVIDENCIA_CNN = (
+    tf.keras.models.load_model(str(MODELO_EVIDENCIA_PATH))
+    if MODELO_EVIDENCIA_PATH.exists()
+    else None
+)
 
 APP_URL = os.getenv("APP_URL", "http://localhost:5173")
 SMTP_USER = os.getenv("SMTP_USER", "")
@@ -78,6 +91,7 @@ def calcular_montos(tarifa: float) -> tuple[float, float, float]:
     tarifa = max(0.0, min(float(tarifa or 0), TARIFA_MAX_MXN))
     comision = round(tarifa * COMISION_PLATAFORMA, 2) if tarifa > 0 else 0.0
     return tarifa, comision, round(tarifa + comision, 2)
+
 
 DIAS_MAP = {
     "lunes": 0,
@@ -1046,6 +1060,75 @@ def subir_evidencia_sesion(
         "evidencia_subida_at": datetime.now(timezone.utc).isoformat(),
     })
     return {"ok": True, "mensaje": "Evidencia guardada correctamente"}
+
+
+@app.post("/api/bookings/validar-evidencia-ia")
+def validar_evidencia_ia(
+    data: EvidenciaRequest,
+    user: dict = Depends(verificar_token),
+):
+    if data.tipo_evidencia not in ("sesion_completada", "inasistencia_estudiante"):
+        raise HTTPException(status_code=400, detail="Tipo de evidencia no válido")
+
+    if MODELO_EVIDENCIA_CNN is None:
+        raise HTTPException(
+            status_code=503,
+            detail="El modelo de IA (modelo_evidencia_unitutor.keras) no está cargado en el servidor.",
+        )
+
+    booking_ref = db.collection("bookings").document(data.booking_id)
+    doc = booking_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Reserva no encontrada")
+
+    booking = doc.to_dict()
+    if booking.get("tutor_id") != user["uid"]:
+        raise HTTPException(status_code=403, detail="Solo el tutor puede adjuntar evidencia de cierre")
+    if booking.get("estado") not in ("confirmada", "aceptada"):
+        raise HTTPException(status_code=400, detail="La asesoría no está en curso.")
+    if not EVIDENCIA_REGEX.match(data.captura_base64):
+        raise HTTPException(status_code=400, detail="La evidencia debe ser una imagen (PNG, JPG, WebP o GIF).")
+
+    # Decodificar imagen Base64 y ejecutar inferencia con la CNN (128x128 RGB)
+    try:
+        raw_b64 = data.captura_base64.split(",", 1)[1]
+        img_bytes = base64.b64decode(raw_b64)
+        img = Image.open(io.BytesIO(img_bytes)).convert("RGB").resize((128, 128))
+        tensor = np.expand_dims(np.array(img, dtype=np.float32), axis=0)
+        probabilidad = float(MODELO_EVIDENCIA_CNN.predict(tensor, verbose=0)[0][0])
+    except Exception:
+        logger.exception("Error procesando la captura en el modelo CNN")
+        raise HTTPException(status_code=400, detail="No se pudo analizar la imagen enviada.")
+
+    confianza_pct = round(probabilidad * 100, 2)
+    es_valida = probabilidad >= 0.75
+    ahora_iso = datetime.now(timezone.utc).isoformat()
+
+    update_fields = {
+        "evidencia_captura": data.captura_base64,
+        "evidencia_tipo": data.tipo_evidencia,
+        "evidencia_notas": data.notas.strip(),
+        "evidencia_subida_at": ahora_iso,
+        "evidencia_validada_ia": es_valida,
+        "evidencia_confianza_ia": confianza_pct,
+    }
+
+    # Si la IA rechaza la captura (< 75%), bloquea la liberación automática y la manda a revisión admin
+    if not es_valida and booking.get("estado_pago") == "retenido_garantia":
+        update_fields["estado_pago"] = "en_revision_admin"
+
+    booking_ref.update(update_fields)
+
+    return {
+        "ok": True,
+        "valida": es_valida,
+        "confianza": confianza_pct,
+        "mensaje": (
+            f"Evidencia autenticada por IA ({confianza_pct}%). Saldo retenido listo para liberación al finalizar la hora."
+            if es_valida
+            else f"Captura con baja similitud de videollamada ({confianza_pct}%). Enviada a revisión administrativa."
+        ),
+    }
 
 
 @app.post("/api/bookings/liberar-pago")

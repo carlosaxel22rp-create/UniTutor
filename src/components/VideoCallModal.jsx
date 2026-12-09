@@ -10,6 +10,7 @@ import {
   Upload,
   ChevronDown,
   ChevronUp,
+  Cpu,
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
@@ -63,6 +64,16 @@ function VideoCallModal({ booking, userName, onClose }) {
     booking.evidencia_captura ? 'Ya existe una evidencia guardada para esta sesión.' : ''
   );
   const [evidenciaError, setEvidenciaError] = useState('');
+
+  // Estado del dictamen del clasificador CNN (TensorFlow/Keras)
+  const [resultadoIA, setResultadoIA] = useState(
+    booking.evidencia_confianza_ia !== undefined
+      ? {
+          valida: Boolean(booking.evidencia_validada_ia),
+          confianza: booking.evidencia_confianza_ia,
+        }
+      : null
+  );
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -195,6 +206,7 @@ function VideoCallModal({ booking, userName, onClose }) {
     if (!file) return;
     setEvidenciaError('');
     setEvidenciaMsg('');
+    setResultadoIA(null);
     try {
       const base64Comprimido = await comprimirCapturaBase64(file);
       setPreviewCaptura(base64Comprimido);
@@ -210,15 +222,17 @@ function VideoCallModal({ booking, userName, onClose }) {
       return;
     }
 
+    if (previewCaptura.length > MAX_EVIDENCIA_CHARS) {
+      setEvidenciaError('La captura es demasiado pesada. Usa una imagen más pequeña o recórtala.');
+      return;
+    }
+
     setSubiendoEvidencia(true);
     setEvidenciaError('');
     setEvidenciaMsg('');
 
     try {
       if (!hasApiBackend()) {
-        if (previewCaptura.length > MAX_EVIDENCIA_CHARS) {
-          throw new Error('La captura es demasiado pesada. Usa una imagen más pequeña o recórtala.');
-        }
         const ahoraIso = new Date().toISOString();
         await updateDoc(doc(db, 'bookings', booking.id), {
           evidencia_captura: previewCaptura,
@@ -227,19 +241,37 @@ function VideoCallModal({ booking, userName, onClose }) {
           evidencia_subida_en: ahoraIso,
           updated_at: ahoraIso,
         });
+        setEvidenciaMsg(
+          'Evidencia guardada. Podrás liberar el pago retenido al finalizar la hora de la sesión.'
+        );
       } else {
-        await apiRequest('/api/bookings/evidencia', 'POST', {
+        // Envía la captura en Base64 al backend FastAPI para inferencia con el modelo CNN (.keras)
+        const resp = await apiRequest('/api/bookings/validar-evidencia-ia', 'POST', {
           booking_id: booking.id,
           tipo_evidencia: tipoEvidencia,
           captura_base64: previewCaptura,
-          notas: notasEvidencia,
+          notas: notasEvidencia.trim(),
         });
+
+        setResultadoIA({
+          valida: Boolean(resp.valida),
+          confianza: resp.confianza,
+        });
+
+        if (resp.valida) {
+          setEvidenciaMsg(
+            resp.mensaje ||
+              `Evidencia autenticada por IA (${resp.confianza}%). Saldo retenido listo para liberación.`
+          );
+        } else {
+          setEvidenciaError(
+            resp.mensaje ||
+              `Captura con baja similitud de videollamada (${resp.confianza}%). Enviada a revisión administrativa.`
+          );
+        }
       }
-      setEvidenciaMsg(
-        'Evidencia guardada. Podrás liberar el pago retenido al finalizar la hora de la sesión.'
-      );
     } catch (err) {
-      setEvidenciaError(err.message || 'Error al subir la evidencia.');
+      setEvidenciaError(err.message || 'Error al analizar y subir la evidencia.');
     } finally {
       setSubiendoEvidencia(false);
     }
@@ -326,7 +358,7 @@ function VideoCallModal({ booking, userName, onClose }) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold text-amber-300 flex items-center gap-1.5">
                 <Camera className="w-4 h-4" />
-                Registro de Evidencia para Liberación del Pago Retenido
+                Registro de Evidencia con Auditoría IA (CNN)
               </p>
               <span className="text-slate-400">
                 Toma captura de pantalla (`Win + Shift + S`) y súbela aquí antes de salir.
@@ -380,19 +412,37 @@ function VideoCallModal({ booking, userName, onClose }) {
                   disabled={subiendoEvidencia || !previewCaptura}
                   className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-xl transition-colors"
                 >
-                  {subiendoEvidencia ? 'Guardando...' : 'Guardar'}
+                  {subiendoEvidencia ? 'Analizando IA...' : 'Validar y Guardar'}
                 </button>
               </div>
             </div>
 
             {previewCaptura && (
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <img
                   src={previewCaptura}
                   alt="Vista previa de evidencia"
                   className="h-14 w-24 object-cover rounded-lg border border-slate-700"
                 />
-                <span className="text-slate-400">Captura lista para respaldar el cobro.</span>
+                <div className="flex flex-col gap-1">
+                  <span className="text-slate-400">
+                    Captura lista para validación neuronal y respaldo de cobro.
+                  </span>
+                  {resultadoIA && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 w-fit px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                        resultadoIA.valida
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      <Cpu className="w-3 h-3" />
+                      {resultadoIA.valida
+                        ? `IA Verificada: Sesión auténtica (${resultadoIA.confianza}%)`
+                        : `IA Alerta: Revisión manual requerida (${resultadoIA.confianza}%)`}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
