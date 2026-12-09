@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import { apiRequest, hasApiBackend } from '../lib/api';
+import { apiRequest, hasApiBackend, esApiNoDisponible } from '../lib/api';
 import { safeMeetUrl } from '../lib/safeUrl';
 
 // Límite seguro para guardar la captura dentro del documento (Firestore admite 1 MiB por documento)
@@ -107,8 +107,10 @@ function VideoCallModal({ booking, userName, onClose }) {
         });
       }
       setAsistenciaStatus('Asistencia registrada automáticamente');
-    } catch {
+    } catch (err) {
       asistenciaRegistradaRef.current = false;
+      // Sin backend disponible: se registra directo en Firestore
+      if (esApiNoDisponible(err)) await registrarAsistencia();
     }
   };
 
@@ -271,6 +273,8 @@ function VideoCallModal({ booking, userName, onClose }) {
         }
       }
     } catch (err) {
+      // Si el validador de IA no responde, la evidencia se guarda directo en Firestore
+      if (esApiNoDisponible(err)) return await handleGuardarEvidencia(e);
       setEvidenciaError(err.message || 'Error al analizar y subir la evidencia.');
     } finally {
       setSubiendoEvidencia(false);

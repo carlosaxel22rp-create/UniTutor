@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import StarRating from './StarRating';
-import { apiRequest, hasApiBackend } from '../lib/api';
+import { apiRequest, hasApiBackend, esApiNoDisponible } from '../lib/api';
 import { enviarResenaFirestore, MAX_COMENTARIO_RESENA } from '../lib/reviews';
 
 const MAX_COMENTARIO = MAX_COMENTARIO_RESENA;
@@ -39,6 +39,7 @@ export default function ReviewModal({ booking, studentName = '', onClose, onSubm
       onSubmitted?.(estrellas);
       onClose();
     } catch (err) {
+      if (esApiNoDisponible(err)) return await handleSubmit(e);
       setError(
         err?.code === 'permission-denied'
           ? 'No tienes permiso para calificar esta asesoría.'

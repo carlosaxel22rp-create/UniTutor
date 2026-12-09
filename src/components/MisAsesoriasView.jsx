@@ -31,7 +31,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { bookingSlotId } from '../lib/bookingSlots';
-import { apiRequest, hasApiBackend } from '../lib/api';
+import { apiRequest, hasApiBackend, esApiNoDisponible } from '../lib/api';
 import { obtenerEstadoSalaVideollamada, sesionFinalizada } from '../lib/dateUtils';
 import VideoCallModal from './VideoCallModal';
 import ReviewModal from './ReviewModal';
@@ -297,6 +297,10 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
       );
       if (hasApiBackend() && auth.currentUser) cargarWallet(auth.currentUser.uid);
     } catch (err) {
+      if (esApiNoDisponible(err)) {
+        // El backend no respondió: se responde directo en Firestore
+        return await handleResponderAsesoria(booking, aceptar);
+      }
       setActionError(err.message || 'No se pudo actualizar el estado de la asesoría.');
     } finally {
       setBookingActionId(null);
@@ -349,6 +353,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
         `¡Pago liberado! Se acreditaron $${montoLiberado.toFixed(2)} MXN a tu saldo disponible.`
       );
     } catch (err) {
+      if (esApiNoDisponible(err)) return await handleLiberarPago(booking);
       setActionError(err.message || 'No se pudo liberar el pago todavía.');
     } finally {
       setBookingActionId(null);
@@ -414,6 +419,7 @@ export default function MisAsesoriasView({ session, isTutor, onBack, onPendingCo
       setEvidenciaCaptura('');
       setEvidenciaNotas('');
     } catch (err) {
+      if (esApiNoDisponible(err)) return await handleGuardarEvidencia(e);
       setActionError(err.message || 'Error al guardar la evidencia.');
     } finally {
       setSavingEvidencia(false);

@@ -32,7 +32,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { db, auth } from './lib/firebase';
-import { apiRequest, hasApiBackend } from './lib/api';
+import { apiRequest, hasApiBackend, esApiNoDisponible, comprobarApi } from './lib/api';
 import AuthScreen from './components/AuthScreen';
 import FormularioSolicitudTutor from './components/FormularioSolicitudTutor';
 import MisAsesoriasView from './components/MisAsesoriasView';
@@ -130,6 +130,11 @@ function App() {
     syncFromUrl();
     window.addEventListener('popstate', syncFromUrl);
     return () => window.removeEventListener('popstate', syncFromUrl);
+  }, []);
+
+  // Si el backend (VITE_API_URL) no responde, la app usa Firestore directo desde el inicio
+  useEffect(() => {
+    comprobarApi();
   }, []);
 
   useEffect(() => {
@@ -556,6 +561,10 @@ function App() {
       });
       setCheckoutOpen(true);
     } catch (err) {
+      if (esApiNoDisponible(err)) {
+        // El backend no respondió ("Failed to fetch"): se agenda directo en Firestore
+        return await handleConfirmBooking();
+      }
       setBookingError(err.message || 'No se pudo agendar la tutoría.');
     } finally {
       setBookingLoading(false);
@@ -616,6 +625,12 @@ function App() {
         estadoPago: `Retenido en garantía ($${paymentData.monto_total.toFixed(2)} MXN · Ref: ${res.folio})`,
       });
       setPendingCheckoutData(null);
+    } catch (err) {
+      if (esApiNoDisponible(err)) {
+        // Sin backend disponible: el pago en garantía se registra directo en Firestore
+        return await handleConfirmPayment(paymentData);
+      }
+      throw err;
     } finally {
       setPaymentProcessing(false);
     }
